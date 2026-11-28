@@ -16,9 +16,10 @@ Imported from the code. The two schemes that never touch the network: `file:` re
 - `FileFetcher` implements `Fetch`. A URL whose scheme is not `file` is `UnsupportedScheme`. Otherwise it
   reads the file at `file_path(url)` and answers 200 with the bytes, `final_url` the request's URL and one
   `Content-Type` header from `content_type_for_path`. A read error is `Io("<path>: <error>")`.
-- `file_path(url)` takes the path from `file:///abs/path`, from `file://host/abs/path` (the host is ignored)
-  and from the no-authority `file:relative/path`; an empty path is a `Protocol` error. It does no
-  percent-decoding.
+- `file_path(url)` strips `file:` and an optional `//`. A rest that starts with `/` is the path
+  (`file:///abs/path`, `file:/abs/path`). Otherwise everything before the first `/` is dropped as a host, so
+  `file://host/abs/path` reads `/abs/path` and `file:dir/name` reads `/name`. A rest with no `/` (`file:name`)
+  is used as it stands, as a relative path. An empty path is a `Protocol` error. It does no percent-decoding.
 - `content_type_for_path` maps the extension, ignoring case: `html` and `htm` to `text/html`, `css` to
   `text/css`, `gif`, `jpg`/`jpeg` and `png` to their image types, `txt` to `text/plain`, and anything else
   to `application/octet-stream`.
@@ -65,6 +66,10 @@ none: imported
 
 ## Risks
 
+- `file:dir/name` reads `/name`, not `dir/name`, although `file.rs`'s doc comment says the no-authority
+  relative form is supported.
+- `file_path`'s `file:` prefix is case-sensitive while `FileFetcher`'s scheme check lowercases the scheme, so
+  an uppercase `FILE:///x` passes the scheme check and then fails as `UnsupportedScheme("not a file: URL")`.
 - `file_path` does no percent-decoding, so a `file:` URL with `%20` names a file whose name holds `%20`. The
   `file://host/` host is ignored, so such a URL reads the local path.
 - `FileFetcher` reads any path the process can read; any limit on which documents may name a `file:` URL

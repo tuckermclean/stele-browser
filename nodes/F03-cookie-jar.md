@@ -71,3 +71,5 @@ none: imported
 - `from_netscape` keeps the domain as written, so the leading `.` is what carries subdomain matching; a jar
   file edited by hand without it becomes host-only. The include-subdomains column is not read.
 - The host from `Url::host` keeps its case (F01); matching lowercases or ignores case on both sides.
+- `from_netscape` trims each line, so a cookie with an empty value, which `to_netscape` writes with a trailing
+  tab, loses its seventh field and is skipped on load. curl's `#HttpOnly_` lines are read as comments.

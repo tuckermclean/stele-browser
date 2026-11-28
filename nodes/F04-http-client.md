@@ -21,13 +21,13 @@ embeds no cryptography (charter C2, DECISIONS.md D53). The two files are one uni
   hop's URL. A 301, 302, 303, 307 or 308 is followed, to at most `MAX_REDIRECTS` (5) redirects, after which
   the answer is `TooManyRedirects`; a redirect without `Location` is a `Protocol` error. `Location` is
   resolved against the hop's URL. A 303, and a 301 or 302 answering a POST, turn the request into a GET
-  without a body; a 307 or 308 keeps the method and body. When the body is gone, a caller's `Content-Type`
-  is dropped. An `https` to `http` redirect is followed with a warning on stderr. The `Response` carries the
+  without a body; a 307 or 308 keeps the method and body. Whenever the body is empty after a redirect, a caller's
+  `Content-Type` is dropped. An `https` to `http` redirect is followed with a warning on stderr. The `Response` carries the
   last hop's status, URL, headers and body.
 - The request is `<METHOD> <path>[?query] HTTP/1.1` (an empty path is `/`), with `Host` (the port only when
   it is not the scheme's default), `User-Agent: Stele/0.1`, `Accept: */*`, `Accept-Encoding: identity`
   (no gzip yet), `Connection: close`, for a POST a default `Content-Type:
-  application/x-www-form-urlencoded` unless the caller gave one plus `Content-Length`, and the cookie
+  application/x-www-form-urlencoded` (unless the caller gave one) and `Content-Length`, and the cookie
   header. Caller headers that would duplicate these are skipped, and a caller header whose name or value
   holds a CR or LF is dropped whole.
 - Plain HTTP opens a `TcpStream` with 15-second read and write timeouts. The response parse is total:
@@ -54,7 +54,8 @@ embeds no cryptography (charter C2, DECISIONS.md D53). The two files are one uni
 - On an exchange error, `tls_error_or` reads up to 64 KiB of the child's stderr before waiting on it. When
   the child exited non-zero, the error is `Tls("TLS connection to <host> failed (<openssl's reason>).
   Nothing was fetched.")`; otherwise, and for a read timeout, the original error stands.
-- Every TLS failure message is one sentence that ends `Nothing was fetched.`
+- Every `Tls` message ends `Nothing was fetched.`, except `openssl child produced no stdout` (`connect`), which
+  a piped stdout never reaches.
 
 ## Tests
 
@@ -87,7 +88,7 @@ none: imported
 - **F04-AC-14** — An `openssl` whose `s_client -help` lacks `-verify_ip` makes https unavailable, with a message naming the flag and openssl. *Verify:* `cargo test --locked --jobs 2 --lib -- --test-threads=2 fetch::https::tests::probe_fails_closed_when_a_required_flag_is_missing` exits 0.
 - **F04-AC-15** — Connecting to a port where nothing listens, and reading from it, does not panic. *Verify:* `cargo test --locked --jobs 2 --lib -- --test-threads=2 fetch::https::tests::connect_to_a_dead_port_is_a_legible_tls_error_not_a_panic` exits 0.
 - **F04-AC-16** — A TLS response with neither `Content-Length` nor chunking is read until the server closes the connection. *Verify:* `cargo test --locked --jobs 2 --test fetch_https -- --test-threads=2 close_delimited_response_terminates_via_stdin_eof` exits 0.
-- **F04-AC-17** — The request line and fixed headers (`Host` without a default port, `User-Agent`, `Accept-Encoding: identity`, `Connection: close`); cookies sent and stored at every redirect hop against that hop's URL; the dropped `Content-Type` after a redirect empties the body; the `https` to `http` warning; closing the openssl child's stdin after the request (the close-delimited test passes without it); the 15-second timeouts; the 64 MiB bounds; folded header lines; the default CA paths and their order; the probe's 10-second limit and its cache; killing and reaping the child on drop. *Verify:* unpinned.
+- **F04-AC-17** — The request line and fixed headers (`Host` without a default port, `User-Agent`, `Accept-Encoding: identity`, `Connection: close`); cookies sent and stored at every redirect hop against that hop's URL; dropping the caller's `Content-Type` when the body is empty after a redirect; the `https` to `http` warning; closing the openssl child's stdin after the request (the close-delimited test passes without it); the 15-second timeouts; the 64 MiB bounds; folded header lines; the default CA paths and their order; the probe's 10-second limit and its cache; killing and reaping the child on drop. *Verify:* unpinned.
 
 ## Risks
 
@@ -104,3 +105,9 @@ none: imported
 - `https.rs`'s tests change process environment variables (`STELE_CA_FILE`, `PATH`) under a lock of their own;
   another test in the same binary that reads them without that lock can race.
 - The read timeout covers each read, not the whole exchange; a peer that trickles bytes can hold a fetch open.
+- Plain HTTP's `TcpStream::connect` has no connect timeout: the 15-second timeouts are set only once the
+  connection is made.
+- On an exchange error over TLS other than a read timeout, `tls_error_or` reads the child's stderr (to EOF or
+  64 KiB) and then waits on the child, with no time limit. Under `-quiet` (`-ign_eof`) `s_client` stays alive
+  while the server holds the connection open, so a server that sends a malformed response and keeps the
+  connection open holds the fetch until it closes; plain HTTP has the 15-second read timeout instead.

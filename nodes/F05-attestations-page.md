@@ -31,8 +31,8 @@ license texts, and Terminus Font's OFL-1.1 text, rendered by the engine itself (
   and leaves proc-macro crates out of the roster. It credits each crate as `MIT` when offered, else `Zlib`,
   else the first alternative; reads the license file from the crate's registry directory (`taffy`'s text
   is pinned inside the generator, with its upstream URL, commit and SHA-256, because the published crate
-  ships none); normalises line endings; and dedupes texts by SHA-256 in first-seen order. With `--strict`
-  (the default) it stops if a known build-only or Windows-only crate reaches the roster.
+  ships none); normalises line endings; and dedupes texts by SHA-256 in first-seen order. By default
+  (unless `--no-strict` is given) it stops if a known build-only or Windows-only crate reaches the roster.
 - `src/fetch/attestations_tests.rs` holds the hand-checked tests of the generated data, kept outside it so a
   regeneration does not discard them; `src/fetch/mod.rs` (F01) includes it under `#[cfg(test)]`.
 
@@ -62,7 +62,7 @@ none: imported
 - **F05-AC-9** — `DEPS` has 24 entries, none of them `serde_derive`, `syn`, `quote`, `proc-macro2`, `unicode-ident`, `version_check`, `windows-sys` or `windows-link`, and every `license_block` indexes `LICENSE_BLOCKS`. *Verify:* `cargo test --locked --jobs 2 --lib -- --test-threads=2 fetch::attestations_tests::deps_len_matches_the_real_i486_filtered_runtime_dependency_count fetch::attestations_tests::build_only_and_windows_only_crates_are_excluded fetch::attestations_tests::every_dep_license_block_index_is_in_range` exits 0.
 - **F05-AC-10** — `rustix`, `linux-raw-sys` and `serde` share one license block, and every license block over 500 bytes has more than one blank-line paragraph. *Verify:* `cargo test --locked --jobs 2 --lib -- --test-threads=2 fetch::attestations_tests::rustix_linux_raw_sys_and_serde_share_one_deduped_license_block fetch::attestations_tests::every_license_block_over_500_bytes_has_more_than_one_paragraph` exits 0.
 - **F05-AC-11** — `about:attestations` renders to `goldens/attestations.png`. *Verify:* `CARGO_BUILD_JOBS=2 ./accept.sh --tty-only` prints `PASS A5x`.
-- **F05-AC-12** — `tools/gen-attestations.py` reproduces `src/fetch/attestations_data.rs` from the lockfile's i486 graph, and with `--strict` stops when a build-only or Windows-only crate reaches the roster. *Verify:* unpinned (no test runs the generator).
+- **F05-AC-12** — `tools/gen-attestations.py` reproduces `src/fetch/attestations_data.rs` from the lockfile's i486 graph, and, unless `--no-strict` is given, stops when a build-only or Windows-only crate reaches the roster. *Verify:* unpinned (no test runs the generator).
 - **F05-AC-13** — The unknown page HTML-escapes the path it names; the notice and license texts are split into one `<p>` per blank-line paragraph. *Verify:* unpinned.
 
 ## Risks

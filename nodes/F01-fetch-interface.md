@@ -18,15 +18,15 @@ In `src/fetch/mod.rs`:
   dialect). `Request` holds a method, a URL, extra headers and a body (empty for GET); `Request::get`
   builds a GET with no headers. `Response` holds the status, the `final_url` after redirects, the headers
   and the body; `Response::header(name)` returns the first header whose name matches, ignoring ASCII case.
-- `FetchError`: `Io`, `Protocol`, `TooManyRedirects`, `UnsupportedScheme(scheme)` and `Tls(sentence)`,
-  where a `Tls` string is a whole user-facing sentence.
+- `FetchError`: `Io`, `Protocol`, `TooManyRedirects`, `UnsupportedScheme(scheme)` and `Tls(message)`,
+  where a `Tls` string is a whole user-facing message.
 - The `Fetch` trait (`fetch(&mut self, &Request)`), implemented by `file::FileFetcher` (F02) and
   `http1::Http1Client` (F04).
 - `fetch(request)`, the single scheme table every driver-level caller goes through: `about` to
   `about::fetch` (F05), `data` to `data::fetch` (F02), `file` to a fresh `FileFetcher`, `http` and `https` to
   a fresh `Http1Client` (so a fresh cookie jar per call), and any other scheme to
   `UnsupportedScheme(<scheme>)`.
-- `err_to_string(err)`: a `Tls` error is its sentence alone, `UnsupportedScheme(s)` reads
+- `err_to_string(err)`: a `Tls` error is its message alone, `UnsupportedScheme(s)` reads
   `unsupported scheme: <s>`, and every other error is its `Debug` form.
 - The `mod` lines of the area's other files, including the generated `attestations_data` and the
   `#[cfg(test)]` sibling `attestations_tests` (F05).
@@ -92,6 +92,7 @@ none: imported
   case is kept, which matters to the cookie jar's matching (F03 lowercases what it compares).
 - `resolve` always rebuilds `scheme://host...`, so it is meant for hierarchical schemes; resolving a relative
   reference against a `data:` or `about:` base gives a URL such as `about://g`.
-- Callers outside the area (`src/images.rs`, `src/bg_images.rs`, `src/stylesheets.rs`, `src/form.rs`,
-  `src/frames.rs`, `src/browser.rs`, `src/main.rs`, `src/backend/address_edit.rs`) use these types and
-  `fetch::fetch`; their nodes were mapped before this one and do not list it in their deps.
+- Callers outside the area use these types and `fetch::fetch`. Of them, `src/images.rs` (I02),
+  `src/bg_images.rs` (I03) and `src/stylesheets.rs` (S08) were mapped before this node and do not list F01 in
+  their deps. `src/form.rs`, `src/frames.rs`, `src/browser.rs` and `src/main.rs` are still in the `shell`
+  area, and the nodes that map them should list F01.
