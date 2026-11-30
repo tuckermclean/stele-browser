@@ -29,8 +29,8 @@ tty render, copied into its cell of the parent grid with `TextGrid::blit`. Only 
   cell with no child stays blank. A nested `<frameset>` recurses. A `<frame>` without `src` shows
   `[<name>]` (or `[frame]`), a fetch failure `[frame unavailable]`, and a `src` already on the current
   fetch path (a plain string compare of the resolved URL) `[frame cycle]`.
-- **Bounds**: nesting stops at depth 6 (`[frame depth limit]`), the whole tree renders at most 128 frames
-  (`[frame budget exhausted]`), and cells are rendered and blitted one at a time, so at most one child
+- **Bounds**: nesting stops at depth 6 (`[frame depth limit]`), the whole tree visits at most 128 cells
+  (`[frame budget exhausted]`; nested framesets and `src`-less frames count too), and cells are rendered and blitted one at a time, so at most one child
   grid is alive at once. A frame document is rendered with its own author style sheets (S08), without
   images.
 
@@ -57,14 +57,15 @@ none: imported
 - **H03-AC-8** — A frameset whose two documents frame each other finishes within 5 seconds, showing a placeholder, rather than recursing without end. *Verify:* `cargo test --locked --jobs 2 --test frames_golden -- --exact --test-threads=2 cross_document_frameset_cycle_terminates_promptly_not_a_hang` exits 0.
 - **H03-AC-9** — Zero columns give an empty grid. *Verify:* `cargo test --locked --jobs 2 --lib -- --exact --test-threads=2 frames::tests::zero_cols_yields_an_empty_grid_not_a_panic` exits 0.
 - **H03-AC-10** — A frame document fetches and applies its own `<link>` style sheet, and a later `<style>` still wins a source-order tie. *Verify:* `cargo test --locked --jobs 2 --lib -- --exact --test-threads=2 frames::tests::a_frame_document_fetches_and_applies_its_own_link_stylesheet` exits 0.
-- **H03-AC-11** — `fixtures/frames.html` renders at 80 columns exactly as `goldens/frames.tty.txt`, and `fixtures/basic.html` is not a frameset. *Verify:* `cargo test --locked --jobs 2 --test frames_golden -- --exact --test-threads=2 frames_fixture_tty_dump_matches_golden ordinary_fixture_is_not_routed_through_the_frames_renderer` exits 0.
-- **H03-AC-12** — The exact placeholder texts `[frame]`, `[frame unavailable]`, `[frame cycle]` and `[frame depth limit]`; the same-URL cycle check and the depth limit of 6 each on their own (the tests pass while either one, or the frame budget, still bounds the recursion); a self-referential frame and a deep in-document nest finishing (`frames::tests::self_referential_frame_src_is_a_bounded_cycle_placeholder`, `deeply_nested_frameset_bomb_is_bounded_by_max_frame_depth` and `cyclic_two_document_frame_bomb_does_not_hang` still pass with every bound removed); percentages taken of what is left after fixed tracks; rows clipped rather than grown; no border; `<noframes>` not rendered. *Verify:* unpinned (the tests check only for a `[` marker, the budget text, or the golden, which has none of these).
+- **H03-AC-11** — `fixtures/frames.html` renders at 80 columns exactly as `goldens/frames.tty.txt`, so no border is drawn between its frames and its `<noframes>` text is not rendered, and `fixtures/basic.html` is not a frameset. *Verify:* `cargo test --locked --jobs 2 --test frames_golden -- --exact --test-threads=2 frames_fixture_tty_dump_matches_golden ordinary_fixture_is_not_routed_through_the_frames_renderer` exits 0.
+- **H03-AC-12** — The exact placeholder texts `[frame]`, `[frame unavailable]`, `[frame cycle]` and `[frame depth limit]`; the same-URL cycle check and the depth limit of 6 each on their own (the tests pass while either one, or the frame budget, still bounds the recursion); a self-referential frame and a deep in-document nest finishing (`frames::tests::self_referential_frame_src_is_a_bounded_cycle_placeholder`, `deeply_nested_frameset_bomb_is_bounded_by_max_frame_depth` and `cyclic_two_document_frame_bomb_does_not_hang` still pass with every bound removed); percentages taken of what is left after fixed tracks; rows clipped rather than grown. *Verify:* unpinned (the tests check only for a `[` marker, a `[fram` prefix, `[nav]` or the budget text; the golden has none of these placeholders, no percentage track and no frame taller than its row).
 
 ## Risks
 
 - The cycle check compares URL strings without normalization; the depth limit is the backstop.
-- Fixed tracks are not scaled down when they add up to more than the region: the grid is clipped at the
-  region's edge.
+- Fixed tracks are not scaled down when they add up to more than the region. Columns past the region's
+  width are clipped; rows are not: the grid grows to the fixed rows' total (`rows="1000,*"` in the 24-row
+  region gives a 63-row grid), up to `TextGrid`'s 10,000-row clamp.
 - The 24-row region is fixed; the frame grid does not follow the terminal's height, and the interactive
   tty shell (H05's `run_browser`) does not route framesets here at all.
 - `scrolling`, `noresize`, `marginwidth`, `marginheight` and `frameborder` are read by no code.
