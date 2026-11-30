@@ -19,7 +19,6 @@ out_of_scope:
   - {glob: "LICENSE", reason: "the project's license text, not code"}
 adoption:
   areas:
-    - {name: render, globs: ["src/backend/", "src/surface/"]}
     - {name: shell, globs: ["src/main.rs", "src/lib.rs", "src/browser.rs", "src/form.rs", "src/frames.rs"]}
     - {name: goldens, globs: ["tests/", "fixtures/", "goldens/"]}
 nodes:
@@ -233,3 +232,45 @@ nodes:
     status: imported
     owns: ["src/fetch/about.rs", "src/fetch/attestations_data.rs", "src/fetch/attestations_tests.rs", "assets/", "tools/gen-attestations.py"]
     summary: "The total about: scheme and the about:attestations page (Stele's notice, the generated i486 crate roster and deduped license texts, Terminus's OFL), its generator tools/gen-attestations.py and the hand-checked tests of the generated data."
+  - id: R01
+    name: surface
+    deps: [S02, I01, T03]
+    track: done
+    status: imported
+    owns: ["src/surface/"]
+    summary: "The drawing seam: Color (the crate's colour type), Rect, TextRun and the Surface trait, and MemSurface, the in-memory RGBA surface with clipping, straight-alpha blending, nearest-neighbour blit and Terminus glyph drawing on the baseline."
+  - id: R02
+    name: tty-backend
+    deps: [L01, S02, T02, R01]
+    track: done
+    status: imported
+    owns: ["src/backend/tty.rs", "src/backend/mod.rs"]
+    summary: "The character-grid renderer behind --dump-text and the tty shell: 8x16 cells, later fragments win, box backgrounds, the hr rule and table grid lines, gap synthesis, TextGrid (to_text, blit, window) and to_ansi with its readability rules; and the backend module list."
+  - id: R03
+    name: raster-painter
+    deps: [L01, S02, S03, I01, T02, T03, R01]
+    track: done
+    status: imported
+    owns: ["src/backend/raster.rs"]
+    summary: "The pixel painter behind --dump-png, --render-fb and --x11: backgrounds, tiled background images, solid borders, text with contrast repair against effective_background, images, gap synthesis, paint_at's scroll offset with fixed fragments, and encode_png."
+  - id: R04
+    name: framebuffer
+    deps: [R01]
+    track: done
+    status: imported
+    owns: ["src/backend/fb.rs"]
+    summary: "The Linux framebuffer output of --render-fb, std only: geometry from sysfs, BGRX 32 bpp and RGB565 16 bpp conversion with stride padding and clipping, and one sequential write to the device."
+  - id: R05
+    name: browser-chrome
+    deps: [S02, T03, R01]
+    track: done
+    status: imported
+    owns: ["src/backend/chrome.rs", "src/backend/address_edit.rs"]
+    summary: "The --x11 window's chrome: the pure layout and drawing of the top bar (back, forward, reload, address field, attestations, throbber) and the status bar, and AddressEdit, the address field's character-indexed edit buffer."
+  - id: R06
+    name: x11-client
+    deps: [L01]
+    track: done
+    status: imported
+    owns: ["src/backend/x11.rs"]
+    summary: "The hand-written X11 client of --x11: DISPLAY and Xauthority parsing, the setup handshake, request encoders with PutImage banding, keyboard mapping and keysyms, event parsing, intent coalescing, pixel hit-testing of links and image maps, and the XConnection socket shim."
