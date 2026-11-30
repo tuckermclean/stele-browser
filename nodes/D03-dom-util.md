@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| done | D01 | L05 | S |
+| done | D01 | H01, H02, H03, H04, L05 | S |
 
 **Owns:** `src/dom_util.rs`
 

@@ -19,7 +19,6 @@ out_of_scope:
   - {glob: "LICENSE", reason: "the project's license text, not code"}
 adoption:
   areas:
-    - {name: shell, globs: ["src/main.rs", "src/lib.rs", "src/browser.rs", "src/form.rs", "src/frames.rs"]}
     - {name: goldens, globs: ["tests/", "fixtures/", "goldens/"]}
 nodes:
   - id: B01
@@ -274,3 +273,38 @@ nodes:
     status: imported
     owns: ["src/backend/x11.rs"]
     summary: "The hand-written X11 client of --x11: DISPLAY and Xauthority parsing, the setup handshake, request encoders with PutImage banding, keyboard mapping and keysyms, event parsing, intent coalescing, pixel hit-testing of links and image maps, and the XConnection socket shim."
+  - id: H01
+    name: crate-root
+    deps: [D01, D03, F01, S07, S08, T03, I01, I02, I03, L01, R01, R02, H02, H03, H04]
+    track: done
+    status: imported
+    owns: ["src/lib.rs"]
+    summary: "The library's crate root: the module tree (every module public but dom_util), the crate-wide dead_code allow, and HELLO_LINE, the no-argument line that A4's golden goldens/m0-hello.txt holds."
+  - id: H02
+    name: form-submission
+    deps: [D01, D03, F01]
+    track: done
+    status: imported
+    owns: ["src/form.rs"]
+    summary: "form::serialize_submit and serialize_submit_with_overrides: HTML 4.01 successful controls (inputs by type, textarea, select and multi-select, button, the activator), application/x-www-form-urlencoded encoding, GET replacing the action's query, POST with a body and Content-Type, total on any input."
+  - id: H03
+    name: frames
+    deps: [D01, D02, D03, F01, S02, S05, S06, S07, S08, L01, L05, R02]
+    track: done
+    status: imported
+    owns: ["src/frames.rs"]
+    summary: "frames::find_frameset and frames::render: a <frameset> document laid out as a tty grid from rows/cols track sizing (fixed, then percentages of the rest, then star weights), each <frame> fetched and rendered on its own, with placeholders and depth, frame-count, track-count and cycle bounds."
+  - id: H04
+    name: tty-browser
+    deps: [D01, D03, F01, S02, S07, L01, R01, R02, H02]
+    track: done
+    status: imported
+    owns: ["src/browser.rs"]
+    summary: "The pure core of the terminal shell: Page with its focusables and hit test, ViewState, the key and xterm SGR mouse parser, the gpm records, apply_key and apply_mouse (scroll, focus, follow, submit, text-field editing), History and render_frame with the highlight and status line."
+  - id: H05
+    name: stele-binary
+    deps: [H01, H03, H04, D01, D02, F01, S03, S05, S06, S07, S08, T02, I01, I02, I03, L01, L05, R01, R02, R03, R04, R05, R06]
+    track: done
+    status: imported
+    owns: ["src/main.rs"]
+    summary: "The stele binary: argument parsing and mode dispatch, --headless --dump-text, --dump-png (viewport height, scroll-to, chrome, no-bg-images, colour scheme), --render-fb, --stats, --audit-contrast, the X11 shell loop and the terminal shell loop."
