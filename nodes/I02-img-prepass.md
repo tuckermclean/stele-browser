@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| done | D01, I01 | I03 | S |
+| done | D01, I01 | H01, H05, I03 | S |
 
 **Owns:** `src/images.rs`
 

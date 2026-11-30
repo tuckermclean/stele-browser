@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| done | none | F02, F03, F04, F05 | M |
+| done | none | F02, F03, F04, F05, H01, H02, H03, H04, H05 | M |
 
 **Owns:** `src/fetch/mod.rs`, `src/fetch/url.rs`, `src/fetch/transport.rs`
 

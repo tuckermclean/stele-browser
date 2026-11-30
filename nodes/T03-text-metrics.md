@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| done | S02, T01, T02 | L01, L02, L04, R01, R03, R05 | S |
+| done | S02, T01, T02 | H01, L01, L02, L04, R01, R03, R05 | S |
 
 **Owns:** `src/text/mod.rs`, `src/text/terminus.rs`
 

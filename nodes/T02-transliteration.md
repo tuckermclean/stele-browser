@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| done | none | R02, R03, T03 | S |
+| done | none | H05, R02, R03, T03 | S |
 
 **Owns:** `src/text/translit.rs`
 
