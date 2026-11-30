@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| done | S02, I01, T03 | L02, L03, L04, L05 | S |
+| done | S02, I01, T03 | L02, L03, L04, L05, R02, R03, R06 | S |
 
 **Owns:** `src/layout/mod.rs`, `src/layout/image_map.rs`
 
