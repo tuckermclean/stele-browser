@@ -10,18 +10,19 @@
 
 Imported from the code. `stele::backend::x11` is a hand-written X11 client over `UnixStream`, enough to open a
 window on a bitmap-only kdrive/Xfbdev server, put the painted pixels into it and read the keyboard and mouse
-(`--x11`). It uses no X library, no new crate and no `unsafe`. The pure half encodes and decodes the wire
-protocol and is unit-tested; `XConnection` drives it over a socket and is checked by hand only. All fields
-are little-endian (the client sends byte order `l`).
+(`--x11`). It uses no X library, no new crate (only `rustix`, already a dependency, for `poll`) and no
+`unsafe`. The pure half encodes and decodes the wire protocol and is unit-tested; `XConnection` drives it over
+a socket and is checked by hand only. All fields are little-endian (the client sends byte order `l`).
 
-- **Connecting.** `parse_display` reads `$DISPLAY` as `[host]:display[.screen]` (screen 0 by default; `unix`
-  or an empty host means local); no `:` or a non-numeric display number is an error. `parse_xauthority` reads
-  an `.Xauthority` buffer and returns the `MIT-MAGIC-COOKIE-1` cookie of the matching display number, else the
-  first one, else `None`; a truncated buffer is `None`. `encode_setup_request` sends protocol 11.0 with the
-  auth name and data, each padded to 4 bytes. `parse_setup_reply` reads the resource-id base and mask, the
-  maximum request length, the pixmap formats, the keycode range and the first screen's root, visual and depth;
-  a failed reply is an error with the server's reason, an Authenticate reply is an error, and a truncated one
-  is an error, never a panic. `IdAllocator` hands out `base | (counter & mask)`.
+- **Connecting.** `parse_display` reads `$DISPLAY` as `[host]:display[.screen]` (screen 0 by default; `unix` or
+  an empty host means local); no `:` or a non-numeric display number is an error. `parse_xauthority` reads an
+  `.Xauthority` buffer and returns the `MIT-MAGIC-COOKIE-1` cookie of the matching display number, else the
+  first one, else `None`; a record cut short ends the parse with `None`, even when an earlier record would have
+  been the fallback (a matching record before it is still returned). `encode_setup_request` sends protocol 11.0
+  with the auth name and data, each padded to 4 bytes. `parse_setup_reply` reads the resource-id base and mask,
+  the maximum request length, the pixmap formats, the keycode range and the first screen's root, visual and
+  depth; a failed reply is an error with the server's reason, an Authenticate reply is an error, and a
+  truncated one is an error, never a panic. `IdAllocator` hands out `base | (counter & mask)`.
 - **Requests.** `encode_create_window` (back pixel and event mask, `WINDOW_EVENT_MASK` = KeyPress,
   ButtonPress, Exposure, StructureNotify), `encode_map_window`, `encode_set_input_focus` (revert to parent,
   current time; sent only once the window is viewable), `encode_create_gc` (graphics exposures off),
@@ -44,10 +45,11 @@ are little-endian (the client sends byte order `l`).
   whose `Link` rect contains the point (half-open), or whose `ImageMap` resolves an area with an `href` at
   the point, scaled from the image's natural size to its rendered rect (L01's `hit_test_scaled`). A `nohref`
   area contributes nothing.
-- **`XConnection`.** Connects to `/tmp/.X11-unix/X<n>` (local displays only) with the cookie from
-  `$XAUTHORITY` or `~/.Xauthority` if any, and offers the requests above. `read_reply` queues the events that
-  arrive before a reply and prints error packets to stderr. `begin_frame`/`end_frame` batch requests into one
-  write. `drain_events` blocks for one event and then takes every queued one.
+- **`XConnection`.** Connects to `/tmp/.X11-unix/X<n>` (local displays only) with the cookie from `$XAUTHORITY`
+  or `~/.Xauthority` if any, and offers the requests above. `read_reply` queues the events that arrive before a
+  reply and prints error packets to stderr. `begin_frame`/`end_frame` batch requests into one write.
+  `drain_events` blocks for one event, then takes every queued one and every event already readable on the
+  socket (`rustix::event::poll` with a zero timeout).
 
 ## Tests
 
@@ -62,7 +64,7 @@ none: imported
 
 ## Gate
 
-- **R06-AC-1** — `parse_display` treats `unix:1.0` as a local display. *Verify:* `cargo test --locked --jobs 2 --lib -- --exact --test-threads=2 backend::x11::tests::parse_display_unix_prefix_is_local` exits 0.
+- **R06-AC-1** — `parse_display` treats `unix:0.0` as a local display. *Verify:* `cargo test --locked --jobs 2 --lib -- --exact --test-threads=2 backend::x11::tests::parse_display_unix_prefix_is_local` exits 0.
 - **R06-AC-2** — `parse_xauthority` returns the cookie whose display number matches, not just the first. *Verify:* `cargo test --locked --jobs 2 --lib -- --exact --test-threads=2 backend::x11::tests::parse_xauthority_extracts_the_cookie_matching_display_number` exits 0.
 - **R06-AC-3** — The setup request is byte order `l`, protocol 11.0, with the padded auth name and data, byte for byte. *Verify:* `cargo test --locked --jobs 2 --lib -- --exact --test-threads=2 backend::x11::tests::encode_setup_request_produces_exact_bytes` exits 0.
 - **R06-AC-4** — `parse_setup_reply` extracts every field it reads, and a failed reply is an error carrying the server's reason. *Verify:* `cargo test --locked --jobs 2 --lib -- --exact --test-threads=2 backend::x11::tests::parse_setup_reply_extracts_all_fields backend::x11::tests::parse_setup_reply_failed_connection_is_a_descriptive_err` exits 0.

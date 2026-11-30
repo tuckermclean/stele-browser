@@ -8,16 +8,19 @@
 
 ## Purpose
 
-Imported from the code. The `--x11` window's chrome: `backend::chrome` lays out and paints the top bar and
-the status bar, and `backend::address_edit` is the address field's edit buffer. Both are pure: no I/O and no
-event handling. `run_x11` in `src/main.rs` (the shell area) owns the state, the clicks and the keys.
+Imported from the code. The chrome of the `--x11` window and of the `--chrome` screenshot mode:
+`backend::chrome` lays out and paints the top bar and the status bar, and `backend::address_edit` is the
+address field's edit buffer. Both are pure: no I/O and no event handling. `run_x11` in `src/main.rs` (the shell
+area) owns the state, the clicks and the keys.
 
-- **`chrome::layout(win_w, win_h)`** returns a `ChromeLayout` of pixel rects. The top bar is `TOP_H` (28)
-  high and the status bar `STATUS_H` (18) high at the bottom, each full width; the viewport is the height
-  between them. The bars shrink to fit a short window, top bar first. In the top bar, from the left: `back`
-  and `forward` (24px squares), `reload` (20px), then the `address` field, which takes the space up to
-  `attest` (20px) and the `throbber` (20px) at the right, with 4px gaps and a 2px inset. Every size is
-  clamped with saturating arithmetic, so a tiny or `0x0` window gives zero-size rects, never a panic.
+- **`chrome::layout(win_w, win_h)`** returns a `ChromeLayout` of pixel rects. The top bar is `TOP_H` (28) high
+  and the status bar `STATUS_H` (18) high at the bottom, each full width; the viewport is the height between
+  them. In a window shorter than 46px the top bar keeps up to 28px and the status bar gets what is left. In the
+  top bar, from the left: `back` and `forward` (24px squares), `reload` (20px), then the `address` field, which
+  takes the space up to `attest` (20px) and the `throbber` (20px) at the right, with 4px gaps and a 2px inset.
+  Every size is clamped with saturating arithmetic, so no rect is wider or taller than the window and no window
+  size panics; a `0x0` window gives zero-size rects, and in a narrow window the buttons overlap or run past the
+  right edge.
 - **`chrome::draw(surface, layout, state)`** paints both bars `#dddddd` and never touches the viewport.
   `back` and `forward` are `#c8c8c8` boxes with a dark `<`/`>`, dimmed (a lighter box and a gray glyph) when
   `can_go_back`/`can_go_forward` is false. `reload` shows `R` and `attest` shows `©`, always enabled. The

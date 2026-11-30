@@ -12,9 +12,9 @@ Imported from the code. `stele::surface` is the drawing seam every pixel backend
 the in-memory RGBA surface that the PNG goldens, `--dump-png`, `--render-fb` and `--x11` paint into.
 
 - **Types.** `Color` is a straight-alpha RGBA colour (`TRANSPARENT`, `BLACK`, `WHITE`, `rgb`, `rgba`), and it
-  is the colour type of the whole crate (style, layout and text use it too). `Rect` is an integer pixel
-  rectangle (origin top-left, `i32` position, `u32` size). `TextRun` is a positioned run of text: its `x`, its
-  `baseline`, its `size_px`, its `color` and its `FontWeight`.
+  is the colour type of the whole crate (style, layout and the shell use it too; the text module does not).
+  `Rect` is an integer pixel rectangle (origin top-left, `i32` position, `u32` size). `TextRun` is a positioned
+  run of text: its `x`, its `baseline`, its `size_px`, its `color` and its `FontWeight`.
 - **`Surface` trait.** `size`, `put_pixel` (alpha-blended), `fill_rect`, `blit` (an `RgbaImage` scaled to a
   rect), `draw_text` and `set_clip` (a no-op by default). There is no pixel read.
 - **`MemSurface`.** `new(w, h, bg)` fills the surface with `bg`; `bytes()` gives the row-major RGBA8 buffer.
@@ -59,9 +59,11 @@ none: imported
 
 ## Risks
 
-- `Color` is the colour type of style, layout and text (S02, S03, S04, L01, L05, T02 and others use it), but
-  those nodes cannot depend on R01, because R01 itself depends on S02's `FontWeight`, I01's `RgbaImage` and
-  T03's font. A change to `Color` or `Rect` changes those modules too.
+- `Color` is the colour type of style, layout and the shell: `src/style/computed.rs` (S02), `contrast.rs` (S03),
+  `value.rs` (S04), `cascade.rs` (S06), `src/layout/box_tree.rs` (L05), `src/browser.rs` and `src/main.rs`
+  import it, and so do the tests of S05, S07, S08, L01, I02 and I03. None of those nodes lists R01 in its deps.
+  S02 cannot, because R01 depends on S02's `FontWeight` and the edge would be a cycle; the others were mapped
+  before R01. A change to `Color` changes those modules too.
 - `Surface` has no pixel read, so a painter cannot learn what lies under a pixel; R03 passes the canvas
   colour in for that reason.
 - `draw_text` assumes a monospace font: it measures the advance once per run from `' '`.
