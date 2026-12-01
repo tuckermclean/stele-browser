@@ -1803,7 +1803,7 @@ fn x11_point_in_rect(rect: Rect, x: i16, y: i16) -> bool {
 /// intent classification/coalescing, pixel hit-test, scroll-repaint
 /// planning) already IS unit-tested, in `backend::x11` and this module's
 /// own [`scroll_blit`]; this function is thin glue over those plus
-/// [`load_x11_page`]/[`reflow_from_dom`]/[`crop_surface_rows`]/[`x11_row_stride`]/
+/// [`load_x11_page`]/[`Session::load`]/[`Session::reflow`]/[`crop_surface_rows`]/[`x11_row_stride`]/
 /// [`x11_full_redraw`]/[`x11_scroll_to`]/[`classify_x11_intent`]. Bounded/
 /// total throughout: every socket read goes through `XConnection`'s own
 /// fixed-size-buffer reads, and a page-load/reload/navigate failure prints
@@ -2558,8 +2558,8 @@ fn classify_x11_intent(ev: &stele::backend::x11::XEvent, min_keycode: u8, keysym
 /// what the status line prints).
 fn build_page_from_dom(dom_tree: dom::Dom, final_url: &Url, cols: usize) -> browser::Page {
     let viewport_width = cols as f32 * 8.0;
-    // Not `--color-scheme`-aware — same rationale as `reflow_from_dom`'s
-    // identical note just above: the interactive shell has no
+    // Not `--color-scheme`-aware — same rationale as the note in
+    // `stele::session`'s `render`: the interactive shell has no
     // `--color-scheme` CLI flag to read (scoped to the `--headless` dump
     // paths only).
     let author_sheets = stele::stylesheets::collect_all_author_sheets(&dom_tree, final_url, viewport_width, style::ColorScheme::Light);

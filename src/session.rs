@@ -16,7 +16,10 @@
 //!   (`style::parse_and_flatten`, `style::media_attr_matches`), so the sheets
 //!   equal what `stylesheets::collect_all_author_sheets` gives at that width
 //!   (same `rel` token match, href resolution, non-CSS `Content-Type` skip,
-//!   lossy UTF-8, failure skip, [`stylesheets::MAX_LINKS`]). A `<link>` whose
+//!   lossy UTF-8, failure skip). One difference: every stylesheet `<link>`
+//!   with an href is charged against [`stylesheets::MAX_LINKS`] whatever its
+//!   `media`, so the session differs from S08 only on pages with more than
+//!   32 stylesheet links. A `<link>` whose
 //!   `media` does not match the LOAD width is still fetched (once) so a resize
 //!   to a width where it matches needs no request. A stylesheet whose fetch
 //!   failed at load stays absent and is never fetched again.
@@ -94,6 +97,10 @@ impl Session {
         let html = String::from_utf8_lossy(&response.body);
         let dom_tree = dom::parser::parse(&html);
         let final_url = response.final_url;
+        // Refuse a frameset before fetching any sheet or image.
+        if frames::find_frameset(&dom_tree).is_some() {
+            return Err("frameset documents are not supported by --x11".to_string());
+        }
         let sheets = collect_sheet_sources(&dom_tree, &final_url);
         let images = crate::images::collect_images(&dom_tree, &final_url);
         let mut session = Session { dom: dom_tree, final_url, sheets, bg_images: HashMap::new(), images };
@@ -149,6 +156,9 @@ fn render(
     if frames::find_frameset(dom_tree).is_some() {
         return Err("frameset documents are not supported by --x11".to_string());
     }
+    // Not `--color-scheme`-aware: the interactive `--x11` path has no
+    // `--color-scheme` CLI flag to read (scoped to the `--headless` dump
+    // paths only), so the cascade runs with the default light scheme.
     let styles = cascade::cascade(dom_tree, author_sheets);
     let pseudo = cascade::cascade_pseudo(dom_tree, author_sheets, &styles);
     let Some(root) = build_box_tree_with_pseudo(dom_tree, &styles, images, &pseudo) else {
