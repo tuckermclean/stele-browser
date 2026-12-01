@@ -369,7 +369,7 @@ nodes:
     summary: "ci/ensure-audit-tools.sh never asks for a cargo-audit feature the pinned version lacks: the dead vendored-openssl fallback is removed or replaced by one that works, with its exit codes and D74's PENDING behaviour unchanged, tested with a stub cargo."
   - id: G08
     name: fixture-attribution
-    deps: [G05, G07]
+    deps: []
     track: goldens
     owns: ["fixtures/THIRD-PARTY.md", "tests/third_party_fixtures.rs"]
     summary: "fixtures/THIRD-PARTY.md records the source, author and licence of every fixture copied from a third party (httpforever under CC BY-SA 4.0, the W3C CSS1 float test and its reference GIF, Acid2), and a test fails when a fixture that carries a third-party marker has no entry."
@@ -386,7 +386,7 @@ nodes:
     summary: "Stele depends on protolith pinned to one commit and its --x11 window, events, keyboard and presentation use protolith::x11; Stele's own X11 client code is deleted, and src/backend/x11.rs keeps only Stele's glue (intents and the page's pixel hit test)."
   - id: R08
     name: protolith-fbdev
-    deps: [R02, R04, R07, H05]
+    deps: [B01, R02, R04, R07, H05]
     track: render
     owns: ["tests/render_fb.rs"]
     summary: "--render-fb draws through protolith::fbdev, and src/backend/fb.rs, Stele's own framebuffer code, is deleted."
@@ -403,7 +403,7 @@ nodes:
     summary: "Stele draws text with protolith's font-terminus-* glyphs for every size and weight whose glyphs are byte-identical to Stele's, and keeps its own table only for what protolith lacks (12 px bold); every golden stays byte-identical."
   - id: R09
     name: protolith-chrome
-    deps: [R02, R05, R07, T04, H05]
+    deps: [B01, R02, R05, R07, T04, H05]
     track: render
     summary: "The --x11 chrome is built from protolith's ui widgets (Button for the bar's buttons, TextField with TextEdit for the address field) in Stele's layout and look; src/backend/address_edit.rs is deleted, and the chrome goldens stay byte-identical."
   - id: R10

@@ -54,9 +54,11 @@ shell's own parser and browser core (H04's `apply_key`), since protolith's `fbde
 
 ## Risks
 
-- **Frozen test lines.** `src/main.rs`'s in-module tests of `graphical_display_available` and of the argument
-  parser may assert today's `$WAYLAND_DISPLAY` rule or `--x11`'s parse; any that must change is named exactly
-  in the PR for the owner's approval on the node PR (issue #131's rule).
+- **Frozen test lines.** H07-AC-2 contradicts `graphical_display_available_true_when_only_wayland_display_is_set`
+  (`src/main.rs:3342-3345`, at main's commit when this plan was written), which asserts that `$WAYLAND_DISPLAY`
+  alone counts as a display: it is changed or removed, with the other four `graphical_display_available_*` tests
+  (`:3327-3350`) if the function goes. The argument parser's tests may assert `--x11`'s parse. Every line that
+  changes is named exactly in the PR for the owner's approval on the node PR (issue #131's rule).
 - `SPEC.md` D6 (the framebuffer shell's input) is the owner's to confirm; the PR checks the decision's state first.
 - The Linux console needs the terminal in raw mode for keys while the framebuffer shows the page; the
   terminal shell already does that, and the framebuffer shell must restore the console on every exit.

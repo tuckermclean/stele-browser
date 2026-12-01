@@ -26,9 +26,13 @@ blending makes the PNG goldens.
 
 - No new test file. Before deleting a table, the node checks in its PR that protolith's glyph rows equal
   Stele's for every character of that size and weight (a one-off comparison, its output recorded). After it,
-  `src/text/terminus_glyphs_tests.rs` (T01's hand-checked table tests) and every golden pass unchanged.
-- Red target: `cargo test --locked --jobs 2 --lib text -- --test-threads=2`, run against the PR's comparison
-  first; the change is a refactor, so the goldens and these tests are the check.
+  `src/text/terminus_glyphs_tests.rs` (T01's hand-checked table tests) and every golden pass, the tests unchanged
+  apart from the case below and the frozen lines in Risks.
+- `src/text/terminus_glyphs_tests.rs` (T01) gains a case, `only_the_12px_bold_table_is_generated`: the text of
+  `terminus_glyphs.rs` (`include_str!`) defines exactly two glyph tables (`const SIZE<n>_<weight>_<range>`, as
+  T04-AC-4's pattern counts them; `const SIZES` is not one), `SIZE12_BOLD_ASCII` and `SIZE12_BOLD_LATIN1`. It
+  fails before the change (20 tables).
+- Red target: `cargo test --locked --jobs 2 --lib text -- --test-threads=2`.
 
 ## Changes
 
@@ -49,6 +53,11 @@ blending makes the PNG goldens.
 
 ## Risks
 
+- **Frozen test lines.** `every_table_entry_is_present_and_non_degenerate` iterates
+  `terminus_glyphs::TABLES` and checks 95 ASCII and 96 Latin-1 entries per size and weight
+  (`src/text/terminus_glyphs_tests.rs:150-155`). If `TABLES` cannot keep that shape once only 12 px bold is
+  Stele's, those lines change; the PR names each changed line for the owner's approval on the node PR (issue
+  #131's rule).
 - If any moved table differs from Stele's by one row, that size stays Stele's: the goldens are the contract, and
   the PR says which sizes moved.
 - `third_party/terminus-font/` and the OFL attribution stay while Stele still generates a table from it; the

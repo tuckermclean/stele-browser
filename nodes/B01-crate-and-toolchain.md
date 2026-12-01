@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| done | none | B02, B03, B07, F05, R07, T04 | S |
+| done | none | B02, B03, B07, F05, R07, R08, R09, T04 | S |
 
 **Owns:** `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.cargo/`, `targets/`, `.gitignore`
 

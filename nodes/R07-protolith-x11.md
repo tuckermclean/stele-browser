@@ -27,11 +27,13 @@ so L01's account of who hit-tests image maps stays true.
 ## Tests
 
 - No new test file: the existing tests and goldens are the check, and they pass unchanged except the in-module
-  tests of deleted code (Risks), each listed in the PR with the protolith test that covers the same behaviour.
-- `goldens/attestations.png` and the hand-checked tests in `src/fetch/attestations_tests.rs` change, because the
-  i486 crate roster gains protolith; the tester re-blesses the golden under `SPEC.md` D2, measured and pixel-verified.
-- Red target: `CARGO_BUILD_JOBS=2 ./accept.sh --tty-only` (A5x, the `about:attestations` golden, fails until the
-  roster and its golden are regenerated together).
+  tests of deleted code and the roster count (Risks), each deleted test listed in the PR with the protolith test
+  that covers the same behaviour, and the case below.
+- `src/fetch/attestations_tests.rs` (F05) gains a case, `protolith_is_credited_with_its_licence`:
+  `find("protolith").spdx` is `(MIT OR Apache-2.0) AND OFL-1.1`. It fails before the change (`find` panics on a
+  missing entry). `goldens/attestations.png` changes, because the i486 crate roster gains protolith; the tester
+  re-blesses it after the implementer's change under `SPEC.md` D2, measured and pixel-verified.
+- Red target: `cargo test --locked --jobs 2 --lib fetch::attestations -- --test-threads=2`.
 
 ## Changes
 
@@ -57,9 +59,11 @@ so L01's account of who hit-tests image maps stays true.
 
 ## Risks
 
-- **Frozen test lines.** Deleting the client deletes the in-module tests of the deleted functions in
-  `src/backend/x11.rs` (for example `parse_display_*`, `parse_xauthority_*`, the encoders' and the event
-  parser's tests). `src/main.rs`'s in-module tests `classify_x11_intent_ctrl_q_quits_focused_or_unfocused`,
+- **Frozen test lines.** Deleting the client deletes `src/backend/x11.rs:1178-1876` (at main's commit when this
+  plan was written): the 52 in-module tests from `parse_display_plain_local` to `parse_event_short_buffer_is_none`
+  and their helpers `xauth_entry`, `synth_setup_reply` and `synth_event`. The six `coalesce_*` and ten
+  `hit_test_pixel_*` tests stay unchanged. `src/fetch/attestations_tests.rs:101` changes `DEPS.len()`'s expected
+  count from 24 to 25. `src/main.rs`'s in-module tests `classify_x11_intent_ctrl_q_quits_focused_or_unfocused`,
   `classify_x11_intent_focused_routes_to_edit_and_q_no_longer_quits`,
   `classify_x11_intent_shift_column_reaches_through_to_edit_insert`,
   `classify_x11_intent_unfocused_matches_pre_packet_behavior_exactly`,

@@ -64,10 +64,12 @@ What "the committed checksums" are is `SPEC.md`'s open decision D7; its default 
 - **B07-AC-4** — The audit check is PENDING when the advisory database cannot be fetched, FAILs on a lock with a known vulnerability (a fixture lock and a fixture database), and passes on a clean one, printing the database revision it used. *Verify:* `cargo test --locked --jobs 2 --test attestation_checks -- --test-threads=2` exits 0.
 - **B07-AC-5** — Each of the three checks prints exactly one PASS, FAIL or PENDING line under its own A6 label, and a FAIL names the part that failed. *Verify:* `cargo test --locked --jobs 2 --test attestation_checks -- --test-threads=2` exits 0.
 - **B07-AC-6** — In CI the i486 build is offline from the build-time `vendor/` and `cargo auditable build`, and the vendor, provenance and audit checks pass (audit PENDING only on a recorded fetch failure); the A2 line and the `.dep-v0` size are recorded. *Verify:* the `m0-acceptance` run on the PR's head commit, its A6 lines and A2 line recorded in the PR.
-- **B07-AC-7** — No `vendor/` directory is tracked. *Verify:* `test -z "$(git ls-files vendor)"` exits 0.
+- **B07-AC-7** — No `vendor/` directory is tracked, and `.gitignore` ignores `vendor/`. *Verify:* `test -z "$(git ls-files vendor)" && git check-ignore -q vendor/x` exits 0.
 
 ## Risks
 
+- **Superseded criterion.** B01-AC-12 says `.gitignore` does not ignore `vendor/` (unpinned). B07-AC-7 states the
+  new behaviour; the node PR sets B01-AC-12's *Verify* to `superseded by B07-AC-7`.
 - `objcopy --dump-section` exits 0 when the section is missing (GNU objcopy 2.44 only warns), and writing to the
   input rewrites it: the provenance check must not rely on either.
 - An "unsound" informational advisory (rustix 1.1.4 has RUSTSEC-2026-0486) is a warning in `cargo audit`'s

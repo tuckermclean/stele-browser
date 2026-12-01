@@ -33,8 +33,8 @@ this repository owns, rather than a tag inside the upstream builder's package.
 3. `tools/monolith-builder-audit.Dockerfile`: `FROM` the pinned digest, one `cargo install --locked --root
    /usr/local` per tool at the exact versions `ci/ensure-audit-tools.sh` pins, no fallback install, the
    registry cache removed, and comments that call the versions pins, not floors. *B06-AC-4.*
-4. `.github/workflows/rebuild-monolith-builder.yml` (manual dispatch): validates its inputs, pins every
-   third-party action by commit SHA, keeps BuildKit provenance on (or records why it is off), pushes to
+4. `.github/workflows/rebuild-monolith-builder.yml` (manual dispatch): runs on `ubuntu-26.04` (B04-AC-7),
+   validates its inputs, pins every third-party action by commit SHA, keeps BuildKit provenance on (or records why it is off), pushes to
    `ghcr.io/tuckermclean/stele-builder-audit`, and prints the new digest. *B06-AC-5.*
 
 ## Gate
@@ -43,7 +43,7 @@ this repository owns, rather than a tag inside the upstream builder's package.
 - **B06-AC-2** — No workflow names a `monolith-builder` image except through the `resolve-image` job's output: no digest or tag of it appears in `.github/workflows/`. *Verify:* `cargo test --locked --jobs 2 --test builder_pin -- --test-threads=2` exits 0.
 - **B06-AC-3** — Both workflows run with the resolved image: the `build` and `toolchain` jobs pass on the PR's head commit with the image identity step printing the pinned digest. *Verify:* the `m0-acceptance` and `build-substrate` runs on the PR's head commit, recorded in the PR.
 - **B06-AC-4** — The Dockerfile's `FROM` is the pin file's reference, it installs `cargo-auditable` and `cargo-audit` at the same versions as `ci/ensure-audit-tools.sh` with `--locked --root /usr/local`, and it has no fallback install. *Verify:* `cargo test --locked --jobs 2 --test builder_pin -- --test-threads=2` exits 0.
-- **B06-AC-5** — `rebuild-monolith-builder.yml` runs only on `workflow_dispatch`, every `uses:` of a third-party action is pinned by a 40-hex SHA, and its push target is `ghcr.io/tuckermclean/stele-builder-audit`. *Verify:* `cargo test --locked --jobs 2 --test builder_pin -- --test-threads=2` exits 0.
+- **B06-AC-5** — `rebuild-monolith-builder.yml` runs only on `workflow_dispatch`, every `runs-on:` in it is `ubuntu-26.04`, every `uses:` of a third-party action is pinned by a 40-hex SHA, and its push target is `ghcr.io/tuckermclean/stele-builder-audit`. *Verify:* `cargo test --locked --jobs 2 --test builder_pin -- --test-threads=2` exits 0.
 
 ## Risks
 

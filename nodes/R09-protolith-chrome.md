@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| render | R02, R05, R07, T04, H05 | R10 | M |
+| render | B01, R02, R05, R07, T04, H05 | R10 | M |
 
 **Owns:** none of its own: it changes only its deps' files.
 **Resolves:** #131
@@ -25,8 +25,9 @@ or a skin, where Stele's look differs from protolith's default bevel. The `--dum
 
 - No new test file: `goldens/chrome-basic.png` (A5u, byte-compared in CI) and the chrome's remaining in-module
   tests are the check.
-- Red target: `CARGO_BUILD_JOBS=2 ./accept.sh --tty-only` in CI (A5u is listed in `gate.known_red` outside CI's
-  checkout path, SPEC.md D4).
+- `src/backend/chrome.rs`'s in-module tests (R05) gain a case, `address_edit_module_is_gone`: the file
+  `src/backend/address_edit.rs` (under `CARGO_MANIFEST_DIR`) does not exist. It fails before the change.
+- Red target: `cargo test --locked --jobs 2 --lib backend::chrome -- --test-threads=2`.
 
 ## Changes
 

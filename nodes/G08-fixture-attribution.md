@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| goldens | G05, G07 | none | S |
+| goldens | none | none | S |
 
 **Owns:** `fixtures/THIRD-PARTY.md`, `tests/third_party_fixtures.rs`
 **Resolves:** #139
@@ -32,8 +32,8 @@ third-party note, and replace nothing. This node adds that note and a check that
    that a fixture copied from elsewhere gets an entry. *G08-AC-1, G08-AC-2.*
 2. The check: every entry names files that exist and has a source, an author and a licence; and every file
    under `fixtures/` whose text carries a third-party marker (case-insensitive `licensed`, `license`,
-   `licence`, `copyright` as a word, `creative commons`, `CC BY`, `all rights reserved`) is covered by an entry.
-   Character-reference tests such as `&copy;` are not markers. *G08-AC-3, G08-AC-4.*
+   `licence`, `copyright` as a word, `creative commons`, `CC BY`) is covered by an entry. Character-reference
+   tests such as `&copy;` and the phrase "all rights reserved" are not markers. *G08-AC-3, G08-AC-4.*
 
 ## Gate
 
@@ -47,6 +47,7 @@ third-party note, and replace nothing. This node adds that note and a check that
 - The marker list is a heuristic: a copied page with no licence words is caught only by review. The note's
   rule ("a copied fixture gets an entry") is what binds; the check catches the common case.
 - Today only the httpforever files carry a marker; `fixtures/entities.html`, `fixtures/soup.html` and
-  `fixtures/kitchen-sink.html` test `&copy;`, which is not a marker.
+  `fixtures/kitchen-sink.html` test `&copy;`, which is not a marker, and `fixtures/kitchen-sink.html:30` (Stele's
+  own page, G07) says "all rights reserved" next to it, which is why that phrase is not a marker.
 - The W3C and Acid2 licence terms are to be read from their sources when the entry is written, not assumed.
 - Size: no change to `stele-i486`.

@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| done | D01, D02, S06, S07, L01, L04, L05, R01, R02, R03, B02, H05 | G07, G08 | M |
+| done | D01, D02, S06, S07, L01, L04, L05, R01, R02, R03, B02, H05 | G07 | M |
 
 **Owns:** `tests/flex_polite_golden.rs`, `tests/grid_golden.rs`, `tests/css1_float_golden.rs`, `tests/hr_rule_golden.rs`, `tests/table_border_golden.rs`, `tests/table_spacing_golden.rs`, `fixtures/flex-polite.html`, `fixtures/grid.html`, `fixtures/css1-float-5526c.html`, `fixtures/evidence/css1-float-5526c.*`, `fixtures/hr-rule.html`, `fixtures/table-border.html`, `fixtures/table-spacing.html`, `fixtures/pos-*`, `fixtures/z-*`, `fixtures/gc-*`, `fixtures/bc-*`, `fixtures/viewport-clip.html`, `fixtures/acid2.html`, `goldens/flex-polite.png`, `goldens/grid.png`, `goldens/css1-float-5526c.png`, `goldens/hr-rule.*`, `goldens/table-border.*`, `goldens/table-spacing.*`, `goldens/pos-*`, `goldens/z-*`, `goldens/gc-*`, `goldens/bc-*`, `goldens/viewport-clip.png`, `goldens/acid2-scrolled.png`
 
