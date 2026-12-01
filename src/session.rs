@@ -3,7 +3,7 @@
 //! A [`Session`] fetches and parses a document ONCE ([`Session::load`]) and
 //! keeps everything a later reflow needs: the parsed DOM, the final (possibly
 //! redirected) URL, every author sheet source in document order, and the
-//! background-image map. [`Session::reflow`] then re-runs the width-dependent
+//! background-image and `<img>` maps. [`Session::reflow`] then re-runs the width-dependent
 //! tail of the pipeline (flatten `@media`, cascade, box tree, layout) from
 //! that cache. It makes NO request: a resize costs no network, by
 //! construction -- nothing on the reflow path calls a fetch function.
@@ -26,9 +26,9 @@
 //!   (e.g. by an `@media` rule that does not match the load width) is not
 //!   in the map and stays absent after a resize: a reflow reflows from what
 //!   the session holds.
-//! * `<img>` images are NOT cached: `images::collect_images` runs on every
-//!   reflow as it always did (a pre-existing behaviour this node leaves
-//!   alone).
+//! * `<img>` images: `images::collect_images` runs at load only (it depends
+//!   on the DOM and base URL, not the width) and the map is reused by every
+//!   reflow. An `<img>` that failed to load stays absent.
 //!
 //! ## Duplicated helpers
 //!
@@ -75,17 +75,19 @@ struct SheetSource {
     css: Option<String>,
 }
 
-/// A loaded page: parsed DOM + final URL + raw sheet sources + bg-image map.
+/// A loaded page: parsed DOM + final URL + raw sheet sources + bg-image and `<img>` maps.
 /// See the module docs.
 pub struct Session {
     dom: Dom,
     final_url: Url,
     sheets: Vec<SheetSource>,
     bg_images: HashMap<String, Rc<RgbaImage>>,
+    /// The `<img>` map, collected once at load and reused by every reflow.
+    images: HashMap<NodeId, Rc<RgbaImage>>,
 }
 
 impl Session {
-    /// Fetch + parse `url`, fetch its stylesheets and background images once,
+    /// Fetch + parse `url`, fetch its stylesheets, `<img>` and background images once,
     /// and render at `width` CSS px. Total: any failure is a clean `Err`.
     pub fn load(url: &Url, width: u32) -> Result<(Session, RenderState), String> {
         let response = fetch_response(url)?;
@@ -93,7 +95,8 @@ impl Session {
         let dom_tree = dom::parser::parse(&html);
         let final_url = response.final_url;
         let sheets = collect_sheet_sources(&dom_tree, &final_url);
-        let mut session = Session { dom: dom_tree, final_url, sheets, bg_images: HashMap::new() };
+        let images = crate::images::collect_images(&dom_tree, &final_url);
+        let mut session = Session { dom: dom_tree, final_url, sheets, bg_images: HashMap::new(), images };
         // First pass without bg images yields the styles `collect_bg_images`
         // needs; it runs once, here, and the map is kept.
         let (mut state, styles) = session.pipeline(width)?;
@@ -105,7 +108,7 @@ impl Session {
     /// An empty session (empty document, no sheets, no images) at `final_url`:
     /// the stand-in when an initial load failed. It renders nothing.
     pub fn empty(final_url: Url) -> Session {
-        Session { dom: dom::parser::parse(""), final_url, sheets: Vec::new(), bg_images: HashMap::new() }
+        Session { dom: dom::parser::parse(""), final_url, sheets: Vec::new(), bg_images: HashMap::new(), images: HashMap::new() }
     }
 
     /// Reflow the cached document at `width` CSS px. NO request is made.
@@ -116,30 +119,31 @@ impl Session {
     /// The shared tail: flatten kept sheets, cascade, box tree, layout, height.
     fn pipeline(&self, width: u32) -> Result<(RenderState, Vec<style::ComputedStyle>), String> {
         let sheets = flatten_sheets(&self.sheets, width as f32);
-        render(&self.dom, &self.final_url, &sheets, &self.bg_images, width)
+        render(&self.dom, &sheets, &self.bg_images, &self.images, width)
     }
 }
 
 /// Reflow an already-parsed `dom` with NO fetching: only its inline `<style>`
 /// sheets apply (`<link>` sheets are not fetched) and there are no background
-/// images. For callers that hold a DOM but no session.
-pub fn reflow_dom_inline(dom_tree: &Dom, final_url: &Url, width: u32) -> Result<RenderState, String> {
+/// or `<img>` images (`collect_images` fetches, so it is not called). For callers that hold a DOM but no session.
+pub fn reflow_dom_inline(dom_tree: &Dom, _final_url: &Url, width: u32) -> Result<RenderState, String> {
     let mut sources = Vec::new();
     for id in style_ids(dom_tree) {
         sources.push(SheetSource { media: None, css: Some(style_text(dom_tree, id)) });
     }
     let sheets = flatten_sheets(&sources, width as f32);
-    render(dom_tree, final_url, &sheets, &HashMap::new(), width).map(|(state, _)| state)
+    render(dom_tree, &sheets, &HashMap::new(), &HashMap::new(), width).map(|(state, _)| state)
 }
 
-/// Frameset check, cascade, `cascade_pseudo`, `<img>` collection, box tree,
+/// Frameset check, cascade, `cascade_pseudo`, box tree (over the given `<img>`
+/// map; nothing is fetched here),
 /// layout at [`VIEWPORT_HEIGHT`], content-driven height clamped to
 /// [`MAX_DOC_HEIGHT`] -- the pipeline `--x11` has always run.
 fn render(
     dom_tree: &Dom,
-    final_url: &Url,
     author_sheets: &[style::Stylesheet],
     bg_images: &HashMap<String, Rc<RgbaImage>>,
+    images: &HashMap<NodeId, Rc<RgbaImage>>,
     width: u32,
 ) -> Result<(RenderState, Vec<style::ComputedStyle>), String> {
     if frames::find_frameset(dom_tree).is_some() {
@@ -147,8 +151,7 @@ fn render(
     }
     let styles = cascade::cascade(dom_tree, author_sheets);
     let pseudo = cascade::cascade_pseudo(dom_tree, author_sheets, &styles);
-    let images = crate::images::collect_images(dom_tree, final_url);
-    let Some(root) = build_box_tree_with_pseudo(dom_tree, &styles, &images, &pseudo) else {
+    let Some(root) = build_box_tree_with_pseudo(dom_tree, &styles, images, &pseudo) else {
         return Err("empty document (nothing to render)".to_string());
     };
     let fragments = layout::layout(&root, Size { w: width as f32, h: VIEWPORT_HEIGHT });
