@@ -18,8 +18,7 @@ out_of_scope:
   - {glob: "JOURNAL.md", reason: "frozen append-only log; from now on the merged node PRs and the graph are the log"}
   - {glob: "LICENSE", reason: "the project's license text, not code"}
 adoption:
-  areas:
-    - {name: goldens, globs: ["tests/", "fixtures/", "goldens/"]}
+  areas: []
 nodes:
   - id: B01
     name: crate-and-toolchain
@@ -308,3 +307,52 @@ nodes:
     status: imported
     owns: ["src/main.rs"]
     summary: "The stele binary: argument parsing and mode dispatch, --headless --dump-text, --dump-png (viewport height, scroll-to, chrome, no-bg-images, colour scheme), --render-fb, --stats, --audit-contrast, the X11 shell loop and the terminal shell loop."
+  - id: G01
+    name: fetch-tests
+    deps: [F01, F02, F03, F04, H02, D01, D02, G04]
+    track: done
+    status: imported
+    owns: ["tests/fetch_*.rs", "tests/form_submit.rs", "tests/support/"]
+    summary: "The fetch and form-submission integration tests (URL parsing and resolution, file://, the HTTP/1.1 client, delegated TLS, serialize_submit) and tests/support/, the in-process HTTP fixture server and openssl s_server TLS responder they talk to."
+  - id: G02
+    name: image-tests
+    deps: [I01, I02, I03, F01, F02, D02, S06, S07, S08, L01, L05, R01, R03, B02, H05]
+    track: done
+    status: imported
+    owns: ["tests/img_*.rs", "tests/local_img_loading.rs", "tests/images_golden.rs", "tests/bg_image_golden.rs", "tests/gen_images_fixtures.rs", "tests/gen_bg_image_fixture.rs", "fixtures/images*", "fixtures/p4-*", "fixtures/bg-*", "fixtures/data-img.html", "fixtures/object-*", "fixtures/image-map-navbar.*", "goldens/images.png", "goldens/bg-image.png", "goldens/data-img.png", "goldens/object-*"]
+    summary: "The image decoder tests, local <img> loading, the image fixtures with their two ignored deterministic generators, and the goldens of image documents (images, bg-image, data-img, object-*), checked by pixels in the library and by bytes in accept.sh."
+  - id: G03
+    name: layout-tests
+    deps: [D01, D02, S02, S06, I01, L01, L02, L03, L04, L05, R01, G04]
+    track: done
+    status: imported
+    owns: ["tests/layout_*.rs", "tests/table_grid.rs"]
+    summary: "The layout geometry tests: block flow and margin collapsing, flex, grid, positioning order, block and inline floats, tables and place_grid auto-placement, asserted as rectangles without goldens."
+  - id: G04
+    name: tty-goldens
+    deps: [D01, D02, S05, S06, S07, S08, L01, L05, R02, H03, F01, B02, H05]
+    track: done
+    status: imported
+    owns: ["tests/tty_golden.rs", "tests/tty_color_golden.rs", "tests/author_css_golden.rs", "tests/block_in_inline_golden.rs", "tests/details_golden.rs", "tests/entities_golden.rs", "tests/lists_golden.rs", "tests/media_query_golden.rs", "tests/noscript_golden.rs", "tests/frames_golden.rs", "fixtures/basic.html", "fixtures/forms.html", "fixtures/tables.html", "fixtures/text-align.html", "fixtures/tty-color.html", "fixtures/author-css.html", "fixtures/block-in-inline.html", "fixtures/details.html", "fixtures/entities.html", "fixtures/lists.html", "fixtures/media-query.html", "fixtures/noscript.html", "fixtures/frames.html", "fixtures/frame_*", "fixtures/link-css.*", "fixtures/color-scheme.html", "goldens/basic.tty.txt", "goldens/forms.tty.txt", "goldens/tables.tty.txt", "goldens/text-align.txt", "goldens/tty-color.ansi", "goldens/author-css.tty.txt", "goldens/block-in-inline.txt", "goldens/details.tty.txt", "goldens/entities.tty.txt", "goldens/lists.tty.txt", "goldens/media-query-*", "goldens/noscript.tty.txt", "goldens/frames.tty.txt", "goldens/link-css.tty.txt", "goldens/m0-hello.txt"]
+    summary: "The tty text goldens (basic, tables, forms, text-align, tty-color ANSI, author CSS, block-in-inline, details, entities, lists, media queries, noscript, frames, link-css), their fixtures and tests, the color-scheme fixture, and m0-hello.txt; also compared through the binary by accept.sh A3-A3d and A3h-A3n."
+  - id: G05
+    name: layout-goldens
+    deps: [D01, D02, S06, S07, L01, L04, L05, R01, R02, R03, B02, H05]
+    track: done
+    status: imported
+    owns: ["tests/flex_polite_golden.rs", "tests/grid_golden.rs", "tests/css1_float_golden.rs", "tests/hr_rule_golden.rs", "tests/table_border_golden.rs", "tests/table_spacing_golden.rs", "fixtures/flex-polite.html", "fixtures/grid.html", "fixtures/css1-float-5526c.html", "fixtures/evidence/css1-float-5526c.*", "fixtures/hr-rule.html", "fixtures/table-border.html", "fixtures/table-spacing.html", "fixtures/pos-*", "fixtures/z-*", "fixtures/gc-*", "fixtures/bc-*", "fixtures/viewport-clip.html", "fixtures/acid2.html", "goldens/flex-polite.png", "goldens/grid.png", "goldens/css1-float-5526c.png", "goldens/hr-rule.*", "goldens/table-border.*", "goldens/table-spacing.*", "goldens/pos-*", "goldens/z-*", "goldens/gc-*", "goldens/bc-*", "goldens/viewport-clip.png", "goldens/acid2-scrolled.png"]
+    summary: "The CSS layout goldens: flex, grid, the W3C CSS1 float test with its evidence, hr and table rules, the positioning, z-order, generated-content and box-constraint micro-fixtures, the fixed viewport and Acid2 scrolled to #top."
+  - id: G06
+    name: paint-goldens
+    deps: [D02, S06, L01, L05, R01, R02, R03, R05, F05, B02, H05, G04]
+    track: done
+    status: imported
+    owns: ["tests/png_golden.rs", "tests/presentational_golden.rs", "fixtures/presentational.html", "fixtures/controls.html", "fixtures/punctuation.html", "fixtures/inline-spacing.html", "goldens/basic.png", "goldens/presentational.*", "goldens/controls.*", "goldens/punctuation.*", "goldens/inline-spacing.*", "goldens/chrome-basic.png", "goldens/attestations.png"]
+    summary: "The painting and text goldens: basic.png, presentational attributes, form-control labels, glyph fallback, inline spacing, the browser chrome screenshot (A5u, known red outside CI) and about:attestations."
+  - id: G07
+    name: corpus-and-robustness
+    deps: [D01, D02, S05, S06, S07, I01, I02, F01, F02, L01, L05, R01, R02, R03, B02, H05, G02, G04, G05]
+    track: done
+    status: imported
+    owns: ["tests/kitchen_sink_golden.rs", "tests/fuzz_totality.rs", "tests/stats_cli.rs", "fixtures/kitchen-sink.html", "fixtures/soup.html", "fixtures/httpforever.html", "fixtures/evidence/README.md", "fixtures/evidence/httpforever.*", "goldens/kitchen-sink.*", "goldens/httpforever.*"]
+    summary: "The whole-pipeline pages (kitchen-sink, the real-world httpforever page with its evidence, light and dark), the seeded mutation fuzzer that asserts no panic, and the --stats command-line test."

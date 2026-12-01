@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| done | S02, I01, I02 | H01, H05 | S |
+| done | S02, I01, I02 | G02, H01, H05 | S |
 
 **Owns:** `src/bg_images.rs`
 

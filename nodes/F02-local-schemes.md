@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| done | F01 | none | S |
+| done | F01 | G01, G02, G07 | S |
 
 **Owns:** `src/fetch/file.rs`, `src/fetch/data.rs`
 
