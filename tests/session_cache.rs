@@ -278,3 +278,25 @@ fn h06_ac1_img_is_fetched_once_and_resizes_request_nothing() {
         assert!(image_count(&s) >= 1, "H06-AC-1: the reflow at {w} still carries the image fragment");
     }
 }
+
+#[test]
+fn h06_ac1_frameset_load_fails_after_requesting_only_the_document() {
+    let page = "<!DOCTYPE html><html><head><title>H06</title>\
+<link rel=\"stylesheet\" href=\"/s.css\"></head>\
+<frameset cols=\"50%,50%\"><frame src=\"/a.html\"><frame src=\"/b.html\"></frameset>\
+<body><img src=\"/pic.png\"></body></html>";
+    let server = CountingServer::start(vec![
+        ("/page.html", Route::ok("text/html", page)),
+        ("/s.css", Route::ok("text/css", SHEET)),
+        ("/pic.png", Route::ok("image/png", BG_TILE)),
+        ("/a.html", Route::ok("text/html", "<p>a</p>")),
+        ("/b.html", Route::ok("text/html", "<p>b</p>")),
+    ]);
+    let url = Url::new(server.url("/page.html"));
+    assert!(Session::load(&url, NARROW).is_err(), "H06-AC-1: a frameset load fails");
+    assert_eq!(server.count("/page.html"), 1, "H06-AC-1: the document was requested once");
+    for p in ["/s.css", "/pic.png", "/a.html", "/b.html"] {
+        assert_eq!(server.count(p), 0, "H06-AC-1: a frameset load requested {p}");
+    }
+    assert_eq!(server.total(), 1, "H06-AC-1: a frameset load requested only the document");
+}
