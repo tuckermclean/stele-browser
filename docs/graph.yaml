@@ -271,7 +271,7 @@ nodes:
     name: crate-root
     deps: [D01, D03, F01, S07, S08, T03, I01, I02, I03, L01, R01, R02, H02, H03, H04]
     track: done
-    status: imported
+    status: pinned
     owns: ["src/lib.rs"]
     summary: "The library's crate root: the module tree (every module public but dom_util), the crate-wide dead_code allow, and HELLO_LINE, the no-argument line that A4's golden goldens/m0-hello.txt holds."
   - id: H02
