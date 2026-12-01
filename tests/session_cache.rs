@@ -253,3 +253,28 @@ fn h06_ac4_reflow_from_dom_and_the_resize_arm_do_not_collect_sheets_or_bg_images
         }
     }
 }
+
+fn image_count(state: &RenderState) -> usize {
+    state.fragments.iter().filter(|f| matches!(f.kind, FragmentKind::Image { .. })).count()
+}
+
+#[test]
+fn h06_ac1_img_is_fetched_once_and_resizes_request_nothing() {
+    let page = "<!DOCTYPE html><html><head><title>H06</title></head>\
+<body><img src=\"/pic.png\"><p>hello</p></body></html>";
+    let server = CountingServer::start(vec![
+        ("/page.html", Route::ok("text/html", page)),
+        ("/pic.png", Route::ok("image/png", BG_TILE)),
+    ]);
+    let url = Url::new(server.url("/page.html"));
+    let (session, state) = Session::load(&url, NARROW).expect("load");
+    assert_eq!(server.count("/pic.png"), 1, "H06-AC-1: one request for the <img> at load");
+    assert!(image_count(&state) >= 1, "H06-AC-1: the load carries the image fragment");
+    let after_load = server.total();
+    for w in [WIDE, 320, 1024, 500, NARROW] {
+        let s = session.reflow(w).expect("reflow");
+        assert_eq!(server.total(), after_load, "H06-AC-1: a resize to {w} of a page with an <img> made a request");
+        assert_eq!(server.count("/pic.png"), 1, "H06-AC-1: the <img> is still requested once after a resize to {w}");
+        assert!(image_count(&s) >= 1, "H06-AC-1: the reflow at {w} still carries the image fragment");
+    }
+}
