@@ -70,19 +70,7 @@ fi
 install_one() {
   local crate="$1" version="$2"
   echo "installing $crate $version"
-  if cargo install "$crate" --version "$version" --locked; then
-    return 0
-  fi
-  # cargo-audit's default features need a system OpenSSL the image may not
-  # carry; the vendored build is the Dockerfile's fallback too.
-  if [ "$crate" = "cargo-audit" ]; then
-    echo "retrying $crate with vendored openssl"
-    if cargo install "$crate" --version "$version" --locked \
-         --no-default-features --features fix,vendored-openssl; then
-      return 0
-    fi
-  fi
-  return 1
+  cargo install "$crate" --version "$version" --locked
 }
 
 for t in "${missing[@]}"; do
