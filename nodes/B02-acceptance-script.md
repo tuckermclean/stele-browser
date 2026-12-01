@@ -81,7 +81,7 @@ none: imported
 - **B02-AC-9** — `--bless` writes the current renders to the goldens instead of comparing; A3q has nothing to bless and is pending. *Verify:* unpinned.
 - **B02-AC-10** — The A6 covenant fails when `src/dom/ast.rs` contains `script` in any case. *Verify:* unpinned.
 - **B02-AC-11** — The A6 audit-tooling line and A7 are pending whatever `ci/ensure-audit-tools.sh` returns, so they never fail the run. *Verify:* unpinned.
-- **B02-AC-12** — `ci/ensure-audit-tools.sh` exits 0 with both tools on `PATH`. It exits 3 when they are absent and not installed (bootstrap not requested, no cargo, or a failed install). It installs the pinned versions only under `STELE_BOOTSTRAP_AUDIT_TOOLS=1`. *Verify:* unpinned.
+- **B02-AC-12** — `ci/ensure-audit-tools.sh` exits 0 with both tools on `PATH`. It exits 3 when they are absent and not installed (bootstrap not requested, no cargo, or a failed install). It installs the pinned versions only under `STELE_BOOTSTRAP_AUDIT_TOOLS=1`. *Verify:* `cargo test --locked --jobs 2 --test audit_tools_bootstrap -- --test-threads=2` exits 0 (the `b02_ac12_*` cases, pinned by B05).
 
 ## Risks
 
