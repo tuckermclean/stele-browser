@@ -20,7 +20,9 @@ no alpha, and Stele's RGBA surface with alpha blending makes the PNG goldens. Th
 dependency pinned to one full commit. A plain `stele <url>` tries X11 (`$DISPLAY` set and the connection
 succeeds), then the console framebuffer, then the terminal shell, with one stderr line per step down. `--x11`,
 `--fb` and `--tty` force one backend; a forced backend that cannot open exits non-zero with the reason and does
-not fall back. Multi-line `<textarea>` editing and a `<select>` drop-down wait for protolith issues; Stele keeps
+not fall back. The framebuffer step is an interactive shell: the page is drawn on the framebuffer and keys are
+read from the terminal, with the same navigation as the other shells (SPEC.md D6, the owner on PR 140,
+2026-12-01). Multi-line `<textarea>` editing and a `<select>` drop-down wait for protolith issues; Stele keeps
 no local copy. Revisit-trigger: protolith gains what Stele still keeps (12 px bold, multi-line edit, drop-down),
 or a byte-identical golden cannot be kept by a protolith widget.
 
@@ -31,8 +33,11 @@ time (`cargo vendor --locked`, rust-src's library crates included) and commit no
 `-Zbuild-std` std crates count as accounted-for dependencies, vendored and pinned by C9's toolchain. The vendor
 check accepts a git package only when its lock source pins a full commit SHA and its vendored copy matches that
 commit; every other package without a checksum, the root crate `stele` aside, fails. Nothing is published to
-crates.io (protolith stays a git dependency). Where the checksums not in `Cargo.lock` are kept is SPEC.md's open
-decision D7. Revisit-trigger: a build that must work with no network before vendoring, which would need the
+crates.io (protolith stays a git dependency). The packages `Cargo.lock` does not checksum (the std crates, git
+packages such as protolith) are listed with the checksum of their vendored copy in a committed
+`ci/vendor-checksums.txt` (SPEC.md D7, the owner on PR 140, 2026-12-01); checking them instead against the
+toolchain's own `Cargo.lock` and a fresh checkout of the git commit, committing nothing new, was rejected.
+Revisit-trigger: a build that must work with no network before vendoring, which would need the
 vendored tree in the repository.
 
 ### D76 — animated GIF frames stay palette-indexed under a 2 MiB budget

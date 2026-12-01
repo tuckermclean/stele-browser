@@ -140,19 +140,21 @@ headings:
   entry. While it is listed, A1 checks nothing (a dynamically linked binary prints the same line),
   which is why that node comes first.
 
-- **D6. The framebuffer shell's input.** protolith's `fbdev` draws but reads no input, and today the framebuffer
-  is reached only by the one-shot `--headless --render-fb`. Default (node H07): the framebuffer step of the
-  backend choice is interactive like the terminal shell: the page is painted with Stele's pixel painter onto the
-  framebuffer and redrawn after each key, and keys come from the terminal through the terminal shell's own parser
-  and browser core (`src/browser.rs`). Alternative: the framebuffer step draws the page once and hands over to
-  the terminal shell.
+- **D6. The framebuffer shell's input: decided.** protolith's `fbdev` draws but reads no input, and today the
+  framebuffer is reached only by the one-shot `--headless --render-fb`. The owner kept the default (PR 140,
+  2026-12-01), built by node H07: the framebuffer step of the backend choice is an interactive shell like the
+  terminal shell: the page is painted with Stele's pixel painter onto the framebuffer and redrawn after each key,
+  and keys come from the terminal through the terminal shell's own parser and browser core (`src/browser.rs`),
+  with the same navigation as the other shells. Not taken: drawing the page once and handing over to the
+  terminal shell.
 
-- **D7. Where the attestation ceremony's checksums live** (`DECISIONS.md` D77: vendor at build time, commit only
-  the checksums). Registry crates are checked against `Cargo.lock`'s `checksum`. Default (node B07): the packages
-  `Cargo.lock` does not checksum (the rust-src std crates, git packages such as protolith) are listed with the
-  checksum of their vendored copy in a committed `ci/vendor-checksums.txt`, and the vendor check compares the
-  build-time `vendor/` with both. Alternative: check the std crates against the pinned toolchain's own
-  `Cargo.lock` and a git package against a fresh checkout of its commit, committing nothing new.
+- **D7. Where the attestation ceremony's checksums live: decided** (`DECISIONS.md` D77: vendor at build time,
+  commit only the checksums; the owner's Q4 answer). Registry crates are checked against `Cargo.lock`'s
+  `checksum`. The owner kept the default (PR 140, 2026-12-01), built by node B07: the packages `Cargo.lock` does
+  not checksum (the rust-src std crates, git packages such as protolith) are listed with the checksum of their
+  vendored copy in a committed `ci/vendor-checksums.txt`, and the vendor check compares the build-time `vendor/`
+  with both. Rejected: checking the std crates against the pinned toolchain's own `Cargo.lock` and a git package
+  against a fresh checkout of its commit, committing nothing new.
 
 ## 7. Conventions
 

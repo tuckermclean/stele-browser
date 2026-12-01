@@ -22,7 +22,8 @@ The owner's decisions (the plan's Q3 and Q4), recorded as `DECISIONS.md` D77:
 - A git package passes the vendor check only when its lock source pins a full 40-hex commit and its vendored
   copy matches that commit. Every other package without a checksum, apart from the root crate `stele`, fails.
 
-What "the committed checksums" are is `SPEC.md`'s open decision D7; its default is used below.
+What "the committed checksums" are is `SPEC.md` D7, decided by the owner (PR 140, 2026-12-01): a committed
+`ci/vendor-checksums.txt` for what `Cargo.lock` does not checksum; committing nothing new was rejected.
 
 ## Tests
 
@@ -36,7 +37,7 @@ What "the committed checksums" are is `SPEC.md`'s open decision D7; its default 
    crates as a second source) into `vendor/`, which `.gitignore` lists; the build reads it through a `[source]`
    replacement applied at build time, so a checkout without `vendor/` builds as today. The i486 release build and
    the host build work offline (`--offline --locked`) from it. *B07-AC-1, B07-AC-6.*
-2. **Committed checksums** (`SPEC.md` D7's default): `ci/vendor-checksums.txt` lists every vendored package not
+2. **Committed checksums** (`SPEC.md` D7): `ci/vendor-checksums.txt` lists every vendored package not
    checksummed by `Cargo.lock` (the std crates; protolith) with its name, version, source and the checksum of its
    vendored copy; registry crates are checked against `Cargo.lock`'s `checksum`. *B07-AC-1, B07-AC-2.*
 3. **The vendor check**, in `accept.sh`: every locked package has a vendored directory whose

@@ -18,8 +18,8 @@ terminal, with protolith's backends from R07 and R08, and keeps forcing flags as
 
 The framebuffer step is interactive in the way the terminal shell is: the page is painted with Stele's pixel
 painter onto the framebuffer and redrawn after each key, and keys come from the terminal through the terminal
-shell's own parser and browser core (H04's `apply_key`), since protolith's `fbdev` has no input. That reading is
-`SPEC.md`'s open decision D6, with its default.
+shell's own parser and browser core (H04's `apply_key`), since protolith's `fbdev` has no input, with the same
+navigation as the other shells. The owner decided this (`SPEC.md` D6, PR 140, 2026-12-01).
 
 ## Tests
 
@@ -59,7 +59,6 @@ shell's own parser and browser core (H04's `apply_key`), since protolith's `fbde
   alone counts as a display: it is changed or removed, with the other four `graphical_display_available_*` tests
   (`:3327-3350`) if the function goes. The argument parser's tests may assert `--x11`'s parse. Every line that
   changes is named exactly in the PR for the owner's approval on the node PR (issue #131's rule).
-- `SPEC.md` D6 (the framebuffer shell's input) is the owner's to confirm; the PR checks the decision's state first.
 - The Linux console needs the terminal in raw mode for keys while the framebuffer shows the page; the
   terminal shell already does that, and the framebuffer shell must restore the console on every exit.
 - `README.md`'s text on the choice lands with this plan's spec PR, before the code.
