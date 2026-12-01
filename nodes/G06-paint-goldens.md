@@ -19,8 +19,9 @@ attributes, form-control labels, glyph fallback, inline spacing, the browser chr
   `<center><font size color>` heading, a `bgcolor` paragraph and an `align="right"` paragraph) against
   `presentational.tty.txt` and `presentational.png`, and checks the centring, alignment and colours.
 - **Through the binary**, compared by `accept.sh --tty-only` (B02): A3e (`basic.html` → `basic.png`), A3o and
-  A3p (`presentational`), A3t and A3u (`controls.html`: every rung of a form control's bracket label, own
-  text, `value`, `aria-label`, `title`, the submit default and the empty `[ ]`), A3v and A3w
+  A3p (`presentational`), A3t and A3u (`controls.html`: a form control's bracket label from its own text,
+  its `value`, its `aria-label`, the submit default and the empty `[ ]`; no control there has a `title`,
+  although `accept.sh`'s comment says the fixture covers that rung too), A3v and A3w
   (`punctuation.html`: dashes, curly quotes, ellipsis, bullet, `&nbsp;`, `×`, an arrow, an emoji and a CJK
   pair), A3x and A3y (`inline-spacing.html`: flex `gap` forms and inline splits that must not gain or lose
   spaces), A5x (`about:attestations` → `attestations.png`, no fixture file) and, under `--tty-only` only,

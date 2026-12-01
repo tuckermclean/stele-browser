@@ -48,15 +48,17 @@ none: imported
 - **G03-AC-1** — Two adjacent block siblings' vertical margins collapse to the larger one. *Verify:* `cargo test --locked --jobs 2 --test layout_block -- --exact --test-threads=2 adjacent_block_siblings_collapse_to_the_larger_margin` exits 0.
 - **G03-AC-2** — Two `float: left` block siblings sit side by side, not stacked. *Verify:* `cargo test --locked --jobs 2 --test layout_block_floats -- --exact --test-threads=2 two_float_left_siblings_sit_side_by_side_not_stacked` exits 0.
 - **G03-AC-3** — In `<p><img align="left" width="40" height="40">some wrapping text here</p>` at 200 px, the image box sits at the content box's left edge at 40×40, and no text in its vertical band starts left of its right edge. *Verify:* `cargo test --locked --jobs 2 --test layout_floats -- --exact --test-threads=2 img_align_left_floats_and_text_wraps_around_it` exits 0.
-- **G03-AC-4** — A `colspan` cell's box spans the summed width of its columns. *Verify:* `cargo test --locked --jobs 2 --test layout_table -- --exact --test-threads=2 colspan_cell_box_spans_summed_column_width` exits 0.
+- **G03-AC-4** — A `colspan="2"` cell's box spans the summed width of its two columns plus the 8 px border spacing between them. *Verify:* `cargo test --locked --jobs 2 --test layout_table -- --exact --test-threads=2 colspan_cell_box_spans_summed_column_width` exits 0.
 - **G03-AC-5** — `place_grid` skips the column a `rowspan` cell occupies in the next row. *Verify:* `cargo test --locked --jobs 2 --test table_grid -- --exact --test-threads=2 rowspan_cell_reserves_column_in_next_row` exits 0.
 - **G03-AC-6** — Every test in the six files passes. *Verify:* `cargo test --locked --jobs 2 --test layout_block --test layout_block_floats --test layout_floats --test layout_integration --test layout_table --test table_grid -- --test-threads=2` exits 0.
-- **G03-AC-7** — The `align=left` image of G03-AC-3 is a float rather than an inline image. *Verify:* unpinned (`img_align_left_floats_and_text_wraps_around_it` still passes with the `align` float hint removed: an inline image at the line's start also sits at the left edge with the text after it).
+- **G03-AC-7** — An `align="left"` image is laid out as a float: with `width="9999"` in a 150 px viewport its box is clamped to at most 150 px wide, and the paragraph's text still renders. *Verify:* `cargo test --locked --jobs 2 --test layout_floats -- --exact --test-threads=2 float_wider_than_container_clamps_and_does_not_panic` exits 0.
 
 ## Risks
 
 - G03-AC-6 is as strong as the tests it runs; the scratch checks broke only the behaviours named in
-  G03-AC-1 to G03-AC-5.
+  G03-AC-1 to G03-AC-5 and G03-AC-7.
+- G03-AC-3's test cannot tell a float from an inline image at the start of the line: it still passes with
+  the `align` float hint removed. G03-AC-7's test is the one that fails then.
 - Two tests in `layout_table.rs` bound their run time with a wall-clock limit (the wide table past the
   measurement cap, and the large table under it); a slow or loaded machine can fail them without a
   regression. `table_grid.rs`'s many-rows test bounds the grid's size, not the time.

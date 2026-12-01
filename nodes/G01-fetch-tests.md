@@ -27,8 +27,9 @@ library's public API, and the in-process servers they talk to. None of them touc
   redirects (301, 303 and 307 method rules, the five-hop limit), an `https` URL dispatched rather than
   refused, malformed and truncated responses without a panic, and cookies over a real hop.
 - **`tests/fetch_https.rs`**: delegated TLS against the `openssl s_server` responder: a trusted fetch, an
-  untrusted CA and a host name mismatch refused with a legible error, a close-delimited response, and a
-  `Secure` cookie never sent over plain `http`.
+  untrusted CA and a host name mismatch refused with a legible error, a close-delimited response and a body
+  line starting with `Q`; and, on a bare `CookieJar` with no responder and no request, a `Secure` cookie
+  withheld from an `http` URL.
 - **`tests/form_submit.rs`**: `form::serialize_submit` over a parsed `Dom` (HTML 4.01 §17.13.2): GET and
   POST, which controls submit (unnamed, disabled, unchecked, reset and button controls do not; the
   activating submit button does), select and multi-select, textarea, file inputs (file name only),
@@ -49,7 +50,7 @@ none: imported
 - **G01-AC-1** — `tests/fetch_url.rs` checks that a parsed URL's scheme is lowercased. *Verify:* `cargo test --locked --jobs 2 --test fetch_url -- --exact --test-threads=2 scheme_is_lowercased` exits 0.
 - **G01-AC-2** — `tests/fetch_file.rs` checks that a `file://` fetch of a `.txt` file reports `text/plain`. *Verify:* `cargo test --locked --jobs 2 --test fetch_file -- --exact --test-threads=2 content_type_by_extension_txt` exits 0.
 - **G01-AC-3** — Through the `tests/support/` fixture server, a chain of exactly five redirects is followed to the end and a longer chain fails as too many redirects. *Verify:* `cargo test --locked --jobs 2 --test fetch_http1 -- --exact --test-threads=2 redirect_chain_exceeding_max_five_is_too_many_redirects redirect_at_exactly_five_still_succeeds` exits 0.
-- **G01-AC-4** — Through the `openssl s_server` responder, a cookie set with `Secure` over `https` is not sent on a later plain `http` request. *Verify:* `cargo test --locked --jobs 2 --test fetch_https -- --exact --test-threads=2 secure_cookie_set_over_https_is_not_sent_over_http` exits 0.
+- **G01-AC-4** — A `CookieJar` that took `sid=abc; Secure` from an `https` URL returns that cookie for the `https` URL and no `Cookie` header for the same host over `http`. *Verify:* `cargo test --locked --jobs 2 --test fetch_https -- --exact --test-threads=2 secure_cookie_set_over_https_is_not_sent_over_http` exits 0.
 - **G01-AC-5** — `tests/form_submit.rs` checks that a checkbox submits only when it is checked. *Verify:* `cargo test --locked --jobs 2 --test form_submit -- --exact --test-threads=2 checkbox_only_submits_when_checked` exits 0.
 - **G01-AC-6** — Every test in the five files passes. *Verify:* `cargo test --locked --jobs 2 --test fetch_url --test fetch_file --test fetch_http1 --test fetch_https --test form_submit -- --test-threads=2` exits 0.
 

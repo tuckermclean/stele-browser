@@ -34,9 +34,11 @@ goldens of the documents that load images.
   `object-nested.html` → `goldens/object-*.png`).
 - **Generators**: `tests/gen_images_fixtures.rs` writes `fixtures/images-red.png`, `images-blue.gif` and
   `images-anim.gif`; `tests/gen_bg_image_fixture.rs` writes `fixtures/bg-tile.png`. Both are `#[ignore]`d
-  (a plain `cargo test` never runs them) and deterministic: solid colours, no timestamps.
+  (a plain `cargo test` never runs them) and deterministic: fixed colours (solid squares, and for
+  `bg-tile.png` a red square in a 2 px black frame), no timestamps.
 - `fixtures/image-map-navbar.html` and `fixtures/image-map-navbar.gif` are a client-side image map
-  fixture (an image with three `<area>` links) that no test, `accept.sh` check or golden uses.
+  fixture (an image with three `<area>` links) that no test, `accept.sh` check or golden uses. The GIF is
+  a byte-for-byte copy of `fixtures/images-anim.gif` (JOURNAL.md says so, and `cmp` agrees), shown at 48×16.
 
 ## Tests
 
@@ -65,11 +67,13 @@ none: imported
 
 ## Risks
 
-- The generators write into `fixtures/` in the working tree, relative to the current directory, so they
-  must run from the repository root; G02-AC-9 and G02-AC-10 leave the tree clean only while the output
+- The generators write into `fixtures/` relative to the current directory. `cargo test` runs a test
+  binary from the package root, which is the repository root, so this matters only when a generator's
+  binary is run by hand from elsewhere. G02-AC-9 and G02-AC-10 leave the tree clean only while the output
   is unchanged.
-- `fixtures/p4-*.jpg` and `fixtures/image-map-navbar.gif` have no generator in the repository: they are
-  binary blobs with no record here of how they were made beyond the test comments.
+- `fixtures/p4-*.jpg` have no generator in the repository: they are binary blobs with no record here of
+  how they were made beyond the test comments. `fixtures/image-map-navbar.gif` is a copy of
+  `fixtures/images-anim.gif`, so rerunning `gen_images_fixtures` does not update it.
 - The image map fixture came in with PR #104 (client-side image maps) without a golden or an `accept.sh` check.
 - The library tests compare decoded pixels and `accept.sh` compares bytes, so a PNG encoder change can
   fail A3f while `images_golden` still passes.

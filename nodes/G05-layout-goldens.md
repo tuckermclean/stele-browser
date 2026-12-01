@@ -59,4 +59,7 @@ none: imported
   the WaSP reference pixel for pixel.
 - The library tests compare decoded pixels and `accept.sh` compares bytes, so a PNG encoder change can fail
   the `accept.sh` checks while the library tests still pass.
+- `fixtures/css1-float-5526c.html` and `fixtures/evidence/css1-float-5526c.reference.gif` are copies from
+  the W3C CSS1 test suite (`fixtures/evidence/README.md`), and `fixtures/acid2.html` is a copy of the Acid2
+  test page. The repository records no licence for them.
 - A golden is blessed only after its render is measured and verified (AGENTS.md non-negotiable 4).

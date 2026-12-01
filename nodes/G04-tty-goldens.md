@@ -21,7 +21,7 @@ with a checked-in dump, the tests that compare them, and the fixtures the `src/m
   author sheet), `tests/block_in_inline_golden.rs`, `tests/details_golden.rs`, `tests/entities_golden.rs`,
   `tests/lists_golden.rs`, `tests/noscript_golden.rs`, and `tests/media_query_golden.rs` (`media-query.html`
   at 80 and 40 columns, against `media-query-wide.tty.txt` and `media-query-narrow.tty.txt`).
-  Each file also has tests of what the render must show (a collapsed `<details>` body absent, entities
+  Each file but `tty_color_golden.rs` also has tests of what the render must show (a collapsed `<details>` body absent, entities
   decoded, list markers, `<noscript>` content shown, the sidebar per width, and so on).
 - **`tests/frames_golden.rs`** reads `fixtures/frames.html` from disk and renders it with `frames::render`,
   which fetches its frames `frame_nav.html` and `frame_main.html` through `file://`, against
