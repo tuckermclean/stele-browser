@@ -54,7 +54,7 @@ none: imported
 - **B03-AC-3** — The `build` job runs `./accept.sh --tty-only` and then `cargo test --workspace --locked` in the pinned image. The unit-test step runs even when the accept step failed, and either failure fails the job. *Verify:* unpinned.
 - **B03-AC-4** — The `build` job uploads the host binary `stele-host` and the `renders` gallery even when an earlier step failed. *Verify:* unpinned.
 - **B03-AC-5** — The `build` job builds the i486 release binary with the canonical pipeline (unwind shim, `-Cpanic=immediate-abort`, the custom target, `-Zbuild-std=std,panic_abort`, `-Zjson-target-spec`) and uploads it as `stele-i486`. *Verify:* unpinned.
-- **B03-AC-6** — The `accept` job runs `./accept.sh` on `ubuntu-latest` against the downloaded `stele-i486`, with `qemu-user` and `file` installed; it runs only when the `build` job passed. *Verify:* unpinned.
+- **B03-AC-6** — The `accept` job runs `./accept.sh` on `ubuntu-latest` against the downloaded `stele-i486`, with `qemu-user` and `file` installed; it runs only when the `build` job passed. *Verify:* superseded by B04-AC-7.
 - **B03-AC-7** — `x11-smoke` never fails the workflow. *Verify:* unpinned.
 - **B03-AC-8** — `tools/render-gallery.sh` renders every fixture to PNG and text, plus httpforever light and dark, writes `index.html`, and exits 0 when its preconditions hold, whatever the individual renders do. *Verify:* unpinned.
 

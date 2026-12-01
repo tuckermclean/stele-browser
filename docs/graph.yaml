@@ -10,9 +10,6 @@ gate:
   # address bar, and goldens/chrome-basic.png holds CI's container path. It passes in CI (SPEC.md D4).
   known_red:
     - "A5u: chrome screenshot of fixtures/basic.html differs from goldens/chrome-basic.png"
-    # A1 fails in CI's `accept` job since ubuntu-latest became Ubuntu 26.04: its `file` prints
-    # "Intel i386" and accept.sh greps "Intel 80386" (issue #117; SPEC.md D5). The node for #117 removes it.
-    - "A1: expected 32-bit Intel 80386, statically linked"
 out_of_scope:
   - {glob: "docs/superpowers/", reason: "design and plan docs of merged packets, kept as history; cited by doc-comments, never changed by a node"}
   - {glob: "JOURNAL.md", reason: "frozen append-only log; from now on the merged node PRs and the graph are the log"}
@@ -274,7 +271,7 @@ nodes:
     name: crate-root
     deps: [D01, D03, F01, S07, S08, T03, I01, I02, I03, L01, R01, R02, H02, H03, H04]
     track: done
-    status: imported
+    status: pinned
     owns: ["src/lib.rs"]
     summary: "The library's crate root: the module tree (every module public but dom_util), the crate-wide dead_code allow, and HELLO_LINE, the no-argument line that A4's golden goldens/m0-hello.txt holds."
   - id: H02

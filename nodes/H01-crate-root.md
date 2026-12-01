@@ -34,8 +34,8 @@ none: imported
 
 - **H01-AC-1** — `form` and `frames` are public modules of the library, reachable from `tests/`. *Verify:* `cargo test --locked --jobs 2 --test form_submit --test frames_golden -- --test-threads=2` exits 0.
 - **H01-AC-2** — `browser` is a public module, reachable from the binary. *Verify:* `cargo test --locked --jobs 2 --bin stele -- --exact --test-threads=2 tests::parse_args_defaults_when_empty` exits 0.
-- **H01-AC-3** — `HELLO_LINE` is exactly the text of `goldens/m0-hello.txt`. *Verify:* unpinned (only A4 compares it, on the i486 binary under qemu in CI's `accept` job).
-- **H01-AC-4** — `dom_util` stays crate-private, and the library builds with `dead_code` allowed. *Verify:* unpinned (no test fails when either changes).
+- **H01-AC-3** — `HELLO_LINE` is exactly the text of `goldens/m0-hello.txt`. *Verify:* `cargo test --locked --jobs 2 --test session_cache -- --exact --test-threads=2 h01_ac3_hello_line_is_exactly_the_golden_text` exits 0 (pinned by H06).
+- **H01-AC-4** — `dom_util` stays crate-private, and the library builds with `dead_code` allowed. *Verify:* `cargo test --locked --jobs 2 --test session_cache -- --exact --test-threads=2 h01_ac4_dom_util_stays_crate_private h01_ac4_library_builds_with_dead_code_allowed` exits 0 (pinned by H06).
 
 ## Risks
 
