@@ -101,14 +101,11 @@ if [ "$TTY_ONLY" = 1 ]; then
 elif [ ! -f "$BIN" ]; then
   bad "A1: binary not found at $BIN (build it first — see header)"
 else
-  desc="$(file -b "$BIN")"
-  note "file: $desc"
-  if echo "$desc" | grep -q "ELF 32-bit" \
-     && echo "$desc" | grep -q "Intel 80386" \
-     && echo "$desc" | grep -qi "statically linked"; then
-    pass "A1: statically linked, i386-class ELF"
+  if command -v file >/dev/null 2>&1; then note "file: $(file -b "$BIN")"; fi
+  if line="$(ci/a1-elf-check.sh "$BIN")"; then
+    pass "$line"
   else
-    bad "A1: expected 32-bit Intel 80386, statically linked"
+    bad "$line"
   fi
 fi
 
