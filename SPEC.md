@@ -44,20 +44,23 @@ floppy warning (A2 warns over the floppy and fails over 2,000,000 bytes), client
 (charter K2) and the bootstrap of the A6 audit tools from `ci/`. REPORT.md is a dated release summary
 and is behind on these (it also calls the A6 ceremony A7).
 
-**Planned**, in this order (each becomes a node once an issue asks for it):
+**Planned**, in this order (the owner's answers to the plan's questions); each is a node in
+`docs/graph.yaml`, and the graph lists them in this order:
 
-1. **The A1 fix for issue #117**: a small CI repair. A1 checks nothing while its CI failure is listed
-   in `gate.known_red`, so it comes first. See decision D5.
-2. **Look at migrating the UI toolkit to Protolith**, before the work below gets far. Protolith is a
-   pixel, window and input library over the X11 wire protocol and the Linux framebuffer, `std` only
-   and without `unsafe`; Stele's own X11 and framebuffer backends (`src/backend/`) do that work today.
-   See decision D1.
-3. **A6 attestation ceremony** (`cargo vendor` + `cargo-auditable` + `cargo-audit`), building on the
-   audit-tool bootstrap.
-4. **Cookie-jar file persistence** (charter C6): the jar exists and is wired into HTTP; it is not
-   saved across invocations.
-5. **Rendering fidelity nits**: `&nbsp;` as a non-collapsing space; CMYK and 16-bit JPEG; APNG.
-6. **Charter M6, Transcript + Provenance** (charter C7).
+1. **B04, the A1 fix for issue #117**, with `runs-on` pinned to `ubuntu-26.04` in both workflows. A1 checks
+   nothing while its CI failure is listed in `gate.known_red`, so it comes first. See decision D5.
+2. **B05** (issue #122, the dead cargo-audit fallback) and **G08** (issue #139, the third-party fixtures'
+   attribution): small and independent.
+3. **H06, the session cache** (issue #121), so a resize stops re-fetching.
+4. **The protolith migration** (issue #131, decision D1): R07 the dependency and the X11 window, R08 the
+   framebuffer output, H07 the backend choice, T04 the font, R09 the chrome, R10 the page's form controls.
+5. **H08, animated GIFs in the X11 window** (issue #119), written once on protolith's X11 and on H06's cache.
+6. **B06, the builder pin** and the audit-tool image layer (issue #120), then **B07, the A6 attestation
+   ceremony** (issue #118), so protolith enters C8 once.
+
+Each of these becomes a node once an issue asks for it: **cookie-jar file persistence** (charter C6: the jar
+exists and is wired into HTTP; it is not saved across invocations); **rendering fidelity nits** (`&nbsp;` as a
+non-collapsing space, CMYK and 16-bit JPEG, APNG); **charter M6, Transcript + Provenance** (charter C7).
 
 **Later, not planned**: the Lua chair (C5), the Transcript pane, the no-libc spike, the K1 iron run on
 real 486 hardware.
@@ -66,7 +69,7 @@ real 486 hardware.
 
 One crate, `stele` (library and binary), Rust 2021 on the nightly pinned in `rust-toolchain.toml`.
 Dependencies are few and priced (`Cargo.toml`): taffy with trimmed features, gif, jpeg-decoder, png,
-rustix.
+rustix; protolith (a git dependency pinned to one commit) joins them with node R07 (decision D1).
 
 - `src/dom/`, `src/dom_util.rs`: the HTML parser and the closed document AST.
 - `src/style/`, `src/stylesheets.rs`: CSS parsing, cascade, computed style, media queries.
@@ -108,13 +111,13 @@ headings:
 
 ## 6. Open decisions (defaults apply until the owner changes them)
 
-- **D1. Migrating the UI toolkit to Protolith.** The owner asked to look at it before other work gets
-  far; what it covers is not settled. Default: the first node is an evaluation, not a migration. It
-  compares Protolith with `src/backend/x11.rs` and `src/backend/fb.rs` (and the input handling that
-  goes with them) on what Stele uses, the `stele-i486` size delta against the floppy, the covenant
-  (C1, C3, C8 attested and vendored, C9 the pinned toolchain, no `unsafe`) and the existing tests and
-  goldens, and reports a recommendation. The owner decides on the migration from that report; the
-  migration itself is planned as later nodes only then.
+- **D1. Migrating the UI toolkit to Protolith: decided.** The owner chose the migration itself (issue #131,
+  2026-11-27), so no evaluation node is planned. Stele stops keeping its own copy of what protolith does, in the
+  nodes R07, R08, H07, T04, R09 and R10, recorded as `DECISIONS.md` D78: protolith pinned to one full commit;
+  `src/surface/` stays Stele's (protolith's canvas is XRGB with no alpha, and Stele's RGBA surface makes the PNG
+  goldens); the interactive backend degrades from X11 to the console framebuffer to the terminal, and `--x11`,
+  `--fb` and `--tty` force one backend without falling back. What protolith lacks (12 px bold Terminus,
+  multi-line text editing, a drop-down list) goes to protolith as issues; Stele keeps no local copy.
 - **D2. Who writes a golden.** The role guard counts `goldens/` as test data, so the tester writes
   goldens and the implementer cannot. Default: the tester writes the expected golden first where it
   can be written by hand (a `.txt` golden); a `.png` golden that only the new render can produce is
@@ -136,6 +139,22 @@ headings:
   A1's line is listed in `gate.known_red` until the node for issue #117 fixes A1 and removes the
   entry. While it is listed, A1 checks nothing (a dynamically linked binary prints the same line),
   which is why that node comes first.
+
+- **D6. The framebuffer shell's input: decided.** protolith's `fbdev` draws but reads no input, and today the
+  framebuffer is reached only by the one-shot `--headless --render-fb`. The owner kept the default (PR 140,
+  2026-12-01), built by node H07: the framebuffer step of the backend choice is an interactive shell like the
+  terminal shell: the page is painted with Stele's pixel painter onto the framebuffer and redrawn after each key,
+  and keys come from the terminal through the terminal shell's own parser and browser core (`src/browser.rs`),
+  with the same navigation as the other shells. Not taken: drawing the page once and handing over to the
+  terminal shell.
+
+- **D7. Where the attestation ceremony's checksums live: decided** (`DECISIONS.md` D77: vendor at build time,
+  commit only the checksums; the owner's Q4 answer). Registry crates are checked against `Cargo.lock`'s
+  `checksum`. The owner kept the default (PR 140, 2026-12-01), built by node B07: the packages `Cargo.lock` does
+  not checksum (the rust-src std crates, git packages such as protolith) are listed with the checksum of their
+  vendored copy in a committed `ci/vendor-checksums.txt`, and the vendor check compares the build-time `vendor/`
+  with both. Rejected: checking the std crates against the pinned toolchain's own `Cargo.lock` and a git package
+  against a fresh checkout of its commit, committing nothing new.
 
 ## 7. Conventions
 

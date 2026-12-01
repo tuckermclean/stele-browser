@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| done | S02, T03, R01 | G06, H05 | M |
+| done | S02, T03, R01 | G06, H05, R09, R10 | M |
 
 **Owns:** `src/backend/chrome.rs`, `src/backend/address_edit.rs`
 

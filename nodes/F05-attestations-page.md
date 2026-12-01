@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| done | F01, B01, D01, D02, T01 | G06 | M |
+| done | F01, B01, D01, D02, T01 | G06, R07 | M |
 
 **Owns:** `src/fetch/about.rs`, `src/fetch/attestations_data.rs`, `src/fetch/attestations_tests.rs`, `assets/`, `tools/gen-attestations.py`
 

@@ -3,6 +3,65 @@
 Forks taken while the operator was away. Each: options, choice, why,
 revisit-trigger. Newest first.
 
+## The adoption's plan: the owner's decisions on the open issues (spec PR, 2026-12)
+
+These were decided by the owner on the adoption's issue, answering the plan's questions, and are built by the
+graph's planned nodes (`docs/graph.yaml`, `nodes/`).
+
+### D78 — Stele moves to protolith; the interactive backend degrades X11 → framebuffer → terminal
+Issue #131 (the owner, 2026-11-27) settles SPEC.md's D1: Stele stops keeping its own copy of what protolith
+does (the X11 client, the framebuffer output, the chrome's widgets, the font tables protolith has, the form
+controls' interaction state). Options for the split were one large node or one node per piece. **Choice:** one
+node per piece, in dependency order: R07 the dependency and `protolith::x11`, R08 `protolith::fbdev`, H07 the
+backend choice, T04 the Terminus glyphs where byte-identical (12 px bold stays Stele's until protolith has it),
+R09 the chrome (`Button`, `TextField`/`TextEdit`), R10 the page's form controls (`TextField`, `Toggle`,
+`Button`, `List`; `raster.rs` still paints them). `src/surface/` stays Stele's: protolith's canvas is XRGB with
+no alpha, and Stele's RGBA surface with alpha blending makes the PNG goldens. The protolith dependency is a git
+dependency pinned to one full commit. A plain `stele <url>` tries X11 (`$DISPLAY` set and the connection
+succeeds), then the console framebuffer, then the terminal shell, with one stderr line per step down. `--x11`,
+`--fb` and `--tty` force one backend; a forced backend that cannot open exits non-zero with the reason and does
+not fall back. The framebuffer step is an interactive shell: the page is drawn on the framebuffer and keys are
+read from the terminal, with the same navigation as the other shells (SPEC.md D6, the owner on PR 140,
+2026-12-01). Multi-line `<textarea>` editing and a `<select>` drop-down wait for protolith issues; Stele keeps
+no local copy. Revisit-trigger: protolith gains what Stele still keeps (12 px bold, multi-line edit, drop-down),
+or a byte-identical golden cannot be kept by a protolith widget.
+
+### D77 — the attestation ceremony vendors at build time and commits only the checksums
+Issue #118 (charter C8, brief A6). Options: commit `vendor/` with the rust-src std crates (about 77 MB),
+registry crates only (58 MB), or vendor at build time and commit only the checksums. **Choice:** vendor at build
+time (`cargo vendor --locked`, rust-src's library crates included) and commit no `vendor/` directory; the
+`-Zbuild-std` std crates count as accounted-for dependencies, vendored and pinned by C9's toolchain. The vendor
+check accepts a git package only when its lock source pins a full commit SHA and its vendored copy matches that
+commit; every other package without a checksum, the root crate `stele` aside, fails. Nothing is published to
+crates.io (protolith stays a git dependency). The packages `Cargo.lock` does not checksum (the std crates, git
+packages such as protolith) are listed with the checksum of their vendored copy in a committed
+`ci/vendor-checksums.txt` (SPEC.md D7, the owner on PR 140, 2026-12-01); checking them instead against the
+toolchain's own `Cargo.lock` and a fresh checkout of the git commit, committing nothing new, was rejected.
+Revisit-trigger: a build that must work with no network before vendoring, which would need the
+vendored tree in the repository.
+
+### D76 — animated GIF frames stay palette-indexed under a 2 MiB budget
+Issue #119. Options: 2 MiB of RGBA frames (a 468x60 30-frame banner, 3.4 MB as RGBA, would not animate), 4 MiB
+of RGBA frames with no decoder change, or palette-indexed frames under 2 MiB. **Choice:** palette-indexed frames
+under a 2 MiB budget for a page's retained frames beyond frame 0: the banner fits in about 0.85 MB, which suits a
+16 MB machine, for about 60–100 lines in `img/gif.rs`. Frames are shared by `Rc`, frame 0 is stored once, and a
+GIF over the budget shows frame 0 and does not animate. The five in-module test lines the `Rc` change edits (an
+added `.into()` in `raster.rs`, `tty.rs` and `main.rs`) are named in H08's spec and approved by the owner on
+the node PR. Revisit-trigger: real pages whose animations exceed the budget on the target machine.
+
+### D73 — one monolith-builder pin file, and the audit-tool image layer published by this repository
+Issue #120. The builder digest is hard-coded in `build-substrate.yml` and `m0-acceptance.yml`; D74 and D75
+anticipate an indirection and an image that carries `cargo-auditable` and `cargo-audit`. Options: Path A (an
+in-repo layer on the pinned digest, published by a manual workflow) or D75's Path B (tools baked into the
+upstream image). **Choice:** Path A, landed together with the indirection (node B06):
+`ci/monolith-builder.image` holds the one digest reference; a `resolve-image` job in both workflows reads it,
+requires `^ghcr\.io/tuckermclean/monolith-builder@sha256:[0-9a-f]{64}$`, and feeds `container.image`;
+`tools/monolith-builder-audit.Dockerfile` builds `FROM` that digest with one `cargo install --locked --root
+/usr/local` per tool at the versions `ci/ensure-audit-tools.sh` pins, with no fallback; and the manual
+`rebuild-monolith-builder.yml` publishes it to `ghcr.io/tuckermclean/stele-builder-audit`, a package this
+repository owns, not an `:audit` tag in the upstream builder's package. D74's bootstrap stays the floor until a
+published audit image is pinned. Revisit-trigger: upstream ships the tools (then Path B, and the layer can go).
+
 ## Acceptance — A2 size gate vs. the 1.44 MB floppy line
 
 ### D70 — the floppy ceiling is a loud soft warning in A2; the 2.0 MB line stays the hard fail

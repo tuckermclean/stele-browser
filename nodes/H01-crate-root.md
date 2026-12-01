@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| done | D01, D03, F01, S07, S08, T03, I01, I02, I03, L01, R01, R02, H02, H03, H04 | H05 | S |
+| done | D01, D03, F01, S07, S08, T03, I01, I02, I03, L01, R01, R02, H02, H03, H04 | H05, H06, H08 | S |
 
 **Owns:** `src/lib.rs`
 

@@ -17,8 +17,6 @@ out_of_scope:
   - {glob: "docs/superpowers/", reason: "design and plan docs of merged packets, kept as history; cited by doc-comments, never changed by a node"}
   - {glob: "JOURNAL.md", reason: "frozen append-only log; from now on the merged node PRs and the graph are the log"}
   - {glob: "LICENSE", reason: "the project's license text, not code"}
-adoption:
-  areas: []
 nodes:
   - id: B01
     name: crate-and-toolchain
@@ -356,3 +354,79 @@ nodes:
     status: imported
     owns: ["tests/kitchen_sink_golden.rs", "tests/fuzz_totality.rs", "tests/stats_cli.rs", "fixtures/kitchen-sink.html", "fixtures/soup.html", "fixtures/httpforever.html", "fixtures/evidence/README.md", "fixtures/evidence/httpforever.*", "goldens/kitchen-sink.*", "goldens/httpforever.*"]
     summary: "The whole-pipeline pages (kitchen-sink, the real-world httpforever page with its evidence, light and dark), the seeded mutation fuzzer that asserts no panic, and the --stats command-line test."
+  # Planned work, in SPEC.md §3's order (the owner's answers to the plan's questions).
+  - id: B04
+    name: a1-elf-check
+    deps: [B02, B03]
+    track: build
+    owns: ["tests/accept_a1.rs"]
+    summary: "A1 reads the ELF header (32-bit class, e_machine EM_386) and checks static linking without depending on how one version of file words it, says which part failed, and both workflows pin runs-on to ubuntu-26.04; removes A1's known_red entry."
+  - id: B05
+    name: audit-fallback
+    deps: [B02]
+    track: build
+    owns: ["tests/audit_tools_bootstrap.rs"]
+    summary: "ci/ensure-audit-tools.sh never asks for a cargo-audit feature the pinned version lacks: the dead vendored-openssl fallback is removed or replaced by one that works, with its exit codes and D74's PENDING behaviour unchanged, tested with a stub cargo."
+  - id: G08
+    name: fixture-attribution
+    deps: []
+    track: goldens
+    owns: ["fixtures/THIRD-PARTY.md", "tests/third_party_fixtures.rs"]
+    summary: "fixtures/THIRD-PARTY.md records the source, author and licence of every fixture copied from a third party (httpforever under CC BY-SA 4.0, the W3C CSS1 float test and its reference GIF, Acid2), and a test fails when a fixture that carries a third-party marker has no entry."
+  - id: H06
+    name: session-cache
+    deps: [H01, H05, S08, I03, G01]
+    track: shell
+    owns: ["src/session.rs", "tests/session_cache.rs"]
+    summary: "The --x11 session keeps the author stylesheets and background images fetched at load, in a library module tests can reach, and a resize reflows from them: no network request after the load, and the render after a resize is unchanged."
+  - id: R07
+    name: protolith-x11
+    deps: [B01, R06, H05, H06, F05, G06]
+    track: render
+    summary: "Stele depends on protolith pinned to one commit and its --x11 window, events, keyboard and presentation use protolith::x11; Stele's own X11 client code is deleted, and src/backend/x11.rs keeps only Stele's glue (intents and the page's pixel hit test)."
+  - id: R08
+    name: protolith-fbdev
+    deps: [B01, R02, R04, R07, H05]
+    track: render
+    owns: ["tests/render_fb.rs"]
+    summary: "--render-fb draws through protolith::fbdev, and src/backend/fb.rs, Stele's own framebuffer code, is deleted."
+  - id: H07
+    name: backend-choice
+    deps: [H04, H05, R02, R07, R08]
+    track: shell
+    owns: ["src/backend/choice.rs", "tests/backend_choice.rs"]
+    summary: "stele <url> degrades from an X11 window to the console framebuffer to the terminal shell, printing one stderr line per step down; --x11, --fb and --tty force one backend and a forced backend that cannot open exits non-zero with the reason."
+  - id: T04
+    name: protolith-terminus
+    deps: [B01, T01, T03, R07]
+    track: text
+    summary: "Stele draws text with protolith's font-terminus-* glyphs for every size and weight whose glyphs are byte-identical to Stele's, and keeps its own table only for what protolith lacks (12 px bold); every golden stays byte-identical."
+  - id: R09
+    name: protolith-chrome
+    deps: [B01, R02, R05, R07, T04, H05]
+    track: render
+    summary: "The --x11 chrome is built from protolith's ui widgets (Button for the bar's buttons, TextField with TextEdit for the address field) in Stele's layout and look; src/backend/address_edit.rs is deleted, and the chrome goldens stay byte-identical."
+  - id: R10
+    name: protolith-form-controls
+    deps: [D01, H02, H05, L01, R02, R03, R05, R07, R09]
+    track: render
+    owns: ["src/backend/page_controls.rs", "tests/form_controls.rs"]
+    summary: "In the --x11 window the page's form controls take their interaction state and input from protolith widgets (TextField, Toggle, Button, List) while raster.rs still paints them; multi-line textarea and the select drop-down wait for protolith."
+  - id: H08
+    name: x11-gif-animation
+    deps: [G01, H01, H05, H06, H07, I01, I02, L01, L04, R02, R03, R07, R10]
+    track: shell
+    owns: ["src/anim.rs", "tests/gif_animation.rs", "fixtures/anim-*"]
+    summary: "--x11 plays animated GIFs: frames kept palette-indexed under a 2 MiB budget, shared by Rc, a tick swaps pixels and repaints only the image's rows with no fetch, decode or re-layout, the loop wakes only when a frame is due, and headless renders keep frame 0."
+  - id: B06
+    name: builder-pin
+    deps: [B02, B03, B04, B05]
+    track: build
+    owns: ["tools/monolith-builder-audit.Dockerfile", "tests/builder_pin.rs"]
+    summary: "One monolith-builder digest pin in ci/monolith-builder.image read by both workflows, the audit-tool image layer on top of it, published by a manual workflow to ghcr.io/tuckermclean/stele-builder-audit, and a test that no workflow names the builder image any other way (D73)."
+  - id: B07
+    name: attestation-ceremony
+    deps: [B01, B02, B03, B05, B06, R07]
+    track: build
+    owns: ["tests/attestation_checks.rs"]
+    summary: "Charter C8's ceremony: crates vendored at build time against committed checksums, a cargo-auditable i486 binary, and cargo audit, each checked by accept.sh as PASS, FAIL or PENDING; a git package passes only when its lock source pins a full commit and its vendored copy matches it."
