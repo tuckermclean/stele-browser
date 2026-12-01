@@ -1374,77 +1374,21 @@ fn render_fb_opts(source: &str, no_bg_images: bool) -> Result<(), String> {
 // rects for click-to-follow either way, which no painted surface could carry.
 // ---------------------------------------------------------------------------
 
-/// Cached per-navigation state `run_x11` holds alongside `state`
-/// ([`RenderState`]): the parsed DOM and the (possibly redirected) URL it
-/// was fetched from. A resize (`ConfigureNotify`) reflows from this cache
-/// via [`reflow_from_dom`] instead of re-fetching -- see that function's doc
-/// comment for the zero-network guarantee this exists to make structural.
-struct X11Session {
-    dom: dom::ast::Dom,
-    final_url: Url,
-}
+// The retained render state for `--x11` lives in the library
+// (`stele::session`): the fragment list, bg-image map and document height.
+use stele::session::{RenderState, Session};
 
-/// The retained, O(1)-in-viewport render state for `--x11`: the fragment list
-/// (already produced by layout) plus the bg-image map and document height.
-/// Painting is DEFERRED to `paint_viewport_band` -- no whole-document surface
-/// is ever allocated (the tall-page doctrine: interactive RAM is O(viewport)).
-struct RenderState {
-    fragments: Vec<layout::Fragment>,
-    bg_images: std::collections::HashMap<String, std::rc::Rc<stele::img::RgbaImage>>,
-    doc_height: u32,
-}
-
-/// Reflow an ALREADY-PARSED `dom` (fetched/parsed once by [`load_x11_page`]
-/// and cached in an [`X11Session`]) into a [`RenderState`] at `width` CSS
-/// px -- the width-dependent tail of the old `render_x11_page`
-/// (cascade/layout/height-derivation/bg-image collection), now reusable
-/// across a resize without re-fetching or re-parsing. No surface is painted
-/// here at all: that's deferred to [`paint_viewport_band`], which paints
-/// only the currently-visible band on demand (O(viewport) RAM, never
-/// O(document)). Takes NO `Url` to fetch (only `final_url`, used to resolve
-/// relative stylesheet/image/background URLs against) -- so a
-/// `ConfigureNotify` resize can call this directly and the zero-network
-/// guarantee is structural, not just behavioral: there is no fetch call
-/// anywhere on this path for the compiler to type-check against. Total:
-/// layout failure is a clean `Err`, never a panic -- `run_x11` degrades to
-/// a blank page rather than propagating a panic into the event loop.
+/// Reflow an ALREADY-PARSED `dom` at `width` CSS px with NO fetching: only
+/// its inline `<style>` sheets apply (no `<link>` sheets, no background
+/// images). `run_x11` itself reflows through a [`Session`] (which keeps the
+/// fetched sheets and background images from load); this fetch-free form is
+/// for callers holding just a DOM. Delegates to
+/// `stele::session::reflow_dom_inline`. Total: layout failure is a clean
+/// `Err`, never a panic. Only the in-module tests call it now, so it is
+/// compiled for tests alone.
+#[cfg(test)]
 fn reflow_from_dom(dom_tree: &dom::ast::Dom, final_url: &Url, width: u32) -> Result<RenderState, String> {
-    if frames::find_frameset(dom_tree).is_some() {
-        return Err("frameset documents are not supported by --x11".to_string());
-    }
-
-    // Not `--color-scheme`-aware — `--x11` is the interactive shell, which
-    // has no `--color-scheme` CLI flag to read at all (that flag is scoped
-    // to the `--headless` dump paths); out of scope for this and the
-    // t1b-color-scheme packet alike.
-    let author_sheets = stele::stylesheets::collect_all_author_sheets(dom_tree, final_url, width as f32, style::ColorScheme::Light);
-    let styles = cascade::cascade(dom_tree, &author_sheets);
-    let pseudo = cascade::cascade_pseudo(dom_tree, &author_sheets, &styles);
-    let images = stele::images::collect_images(dom_tree, final_url);
-    let Some(root) = build_box_tree_with_pseudo(dom_tree, &styles, &images, &pseudo) else {
-        return Err("empty document (nothing to render)".to_string());
-    };
-
-    let viewport = Size { w: width as f32, h: HEADLESS_VIEWPORT_HEIGHT };
-    let fragments = layout::layout(&root, viewport);
-
-    // Content-driven height -- same derivation `dump_png_opts`/
-    // `render_fb_surface_opts` already use.
-    let mut content_bottom = 0.0f32;
-    for f in &fragments {
-        let y = f.rect.origin.y;
-        let h = f.rect.size.h;
-        if y.is_finite() && h.is_finite() {
-            content_bottom = content_bottom.max(y + h);
-        }
-    }
-    let doc_height = if content_bottom.is_finite() && content_bottom > 0.0 {
-        (content_bottom.ceil() as u32).clamp(1, MAX_PNG_HEIGHT)
-    } else {
-        1
-    };
-    let bg_images = stele::bg_images::collect_bg_images(&styles, final_url);
-    Ok(RenderState { fragments, bg_images, doc_height })
+    stele::session::reflow_dom_inline(dom_tree, final_url, width)
 }
 
 /// Paint only the page-y band `[band_page_y, band_page_y + band_h)` into a
@@ -1464,22 +1408,13 @@ fn paint_viewport_band(state: &RenderState, width: u32, band_page_y: u32, band_h
     band
 }
 
-/// Fetch + parse `url` into a fresh [`X11Session`], then [`reflow_from_dom`]
-/// it at `width` CSS px. This is the ONLY path in `run_x11` that touches
-/// the network (initial load, link click, F5 reload) -- a resize
-/// (`ConfigureNotify`) never calls this; it calls `reflow_from_dom`
-/// directly against the already-cached `X11Session`. Total:
-/// fetch/parse/layout failure is a clean `Err`, never a panic -- `run_x11`
-/// degrades to a blank page rather than propagating a panic into the event
-/// loop.
-fn load_x11_page(url: &Url, width: u32) -> Result<(X11Session, RenderState), String> {
-    let response = fetch_response(url)?;
-    let html = String::from_utf8_lossy(&response.body);
-    let dom_tree = dom::parser::parse(&html);
-
-    let session = X11Session { dom: dom_tree, final_url: response.final_url };
-    let state = reflow_from_dom(&session.dom, &session.final_url, width)?;
-    Ok((session, state))
+/// Load `url` into a fresh [`Session`] at `width` CSS px (document,
+/// stylesheets and background images fetched once). This is the ONLY path in
+/// `run_x11` that touches the network (initial load, link click, F5 reload);
+/// a resize reflows through the session and makes no request. Total: any
+/// failure is a clean `Err`.
+fn load_x11_page(url: &Url, width: u32) -> Result<(Session, RenderState), String> {
+    Session::load(url, width)
 }
 
 /// Window pixel width, the drawable's bits-per-pixel, and the format's
@@ -1986,7 +1921,7 @@ fn run_x11(source: &str) -> bool {
             eprintln!("stele: --x11: initial page load failed: {e}");
             status = format!("Failed to load: {e}");
             (
-                X11Session { dom: dom::parser::parse(""), final_url: history.current().clone() },
+                Session::empty(history.current().clone()),
                 RenderState { fragments: Vec::new(), bg_images: std::collections::HashMap::new(), doc_height: 1 },
             )
         }
@@ -2425,7 +2360,7 @@ fn run_x11(source: &str) -> bool {
                         }
                         Err(e) => eprintln!("stele: --x11: recreate pixmap failed, keeping old buffer: {e}"),
                     }
-                    match reflow_from_dom(&session.dom, &session.final_url, width) {
+                    match session.reflow(width) {
                         Ok(s) => {
                             state = s;
                         }
