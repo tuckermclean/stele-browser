@@ -411,3 +411,73 @@ fn b05_ac3_both_present_bootstrap_unset_calls_no_install() {
     assert_eq!(code, 0, "B05-AC-3: exit 0 with both tools present: {text}");
     assert!(s.installs().is_empty(), "B05-AC-3: no cargo install: {:?}", s.calls());
 }
+
+// ---------------------------------------------------------------------------
+// B05-AC-2, message clause: the failure message is on STDERR and names the tool.
+// ---------------------------------------------------------------------------
+
+impl Scratch {
+    /// Exit code and stderr alone (progress lines on stdout name the tools too).
+    fn run_stderr(&self, bootstrap: Option<&str>) -> (i32, String) {
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("ci/ensure-audit-tools.sh");
+        let bash = ["/usr/bin/bash", "/bin/bash"]
+            .iter()
+            .find(|p| Path::new(p).exists())
+            .expect("system bash");
+        let mut cmd = Command::new(bash);
+        cmd.arg(script)
+            .env_clear()
+            .env("PATH", &self.bin)
+            .env("HOME", &self.home)
+            .env("CARGO_HOME", &self.cargo_home);
+        if let Some(v) = bootstrap {
+            cmd.env("STELE_BOOTSTRAP_AUDIT_TOOLS", v);
+        }
+        let out = cmd.output().expect("run ensure-audit-tools.sh");
+        (
+            out.status.code().expect("script exited by signal"),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    }
+}
+
+/// B05-AC-2: cargo-audit cannot be installed -> exit 3, stderr names cargo-audit.
+#[test]
+fn b05_ac2_stderr_all_audit_fail_names_cargo_audit() {
+    let s = Scratch::new("b05-ac2-stderr-allaudit");
+    s.stub_cargo_b05(Fails::AllAudit);
+    let (code, err) = s.run_stderr(Some("1"));
+    assert_eq!(code, 3, "B05-AC-2: exit 3: {err}");
+    assert!(
+        err.replace("cargo-auditable", "").contains("cargo-audit"),
+        "B05-AC-2: stderr names cargo-audit: {err:?}"
+    );
+}
+
+/// B05-AC-2: default cargo-audit install fails -> stderr names cargo-audit
+/// (unless a kept fallback was tried and succeeded, then exit 0).
+#[test]
+fn b05_ac2_stderr_default_audit_fail_names_cargo_audit() {
+    let s = Scratch::new("b05-ac2-stderr-default");
+    s.stub_cargo_b05(Fails::DefaultAudit);
+    let (code, err) = s.run_stderr(Some("1"));
+    if s.audit_installs().len() > 1 && code == 0 {
+        return;
+    }
+    assert_eq!(code, 3, "B05-AC-2: exit 3: {err}");
+    assert!(
+        err.replace("cargo-auditable", "").contains("cargo-audit"),
+        "B05-AC-2: stderr names cargo-audit: {err:?}"
+    );
+}
+
+/// B05-AC-2: every install fails -> exit 3, stderr names cargo-auditable
+/// (the tool that failed first).
+#[test]
+fn b05_ac2_stderr_all_fail_names_first_tool() {
+    let s = Scratch::new("b05-ac2-stderr-all");
+    s.stub_cargo_b05(Fails::All);
+    let (code, err) = s.run_stderr(Some("1"));
+    assert_eq!(code, 3, "B05-AC-2: exit 3: {err}");
+    assert!(err.contains("cargo-auditable"), "B05-AC-2: stderr names cargo-auditable: {err:?}");
+}
