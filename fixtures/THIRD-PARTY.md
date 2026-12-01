@@ -21,8 +21,8 @@ even where that check cannot see it, for example in a binary image or a capture.
 ## css1-float-5526c
 - **Files:** `css1-float-5526c.html`, `evidence/css1-float-5526c.reference.gif`
 - **Source:** https://www.w3.org/Style/CSS/Test/CSS1/current/test5526c.htm and https://www.w3.org/Style/CSS/Test/CSS1/current/sec5526c.gif
-- **Author:** CSS1 Test Suite, a joint effort of the World Wide Web Consortium, the National Institute of Standards and Technology and Case Western Reserve University; Test 5.5.26c derives from the box model "acid test" of Todd Fahrner, re-used with his permission (https://www.w3.org/Style/CSS/Test/CSS1/current/tsack.html)
-- **Licence:** None stated at the source: no suite page carries a copyright notice or licence. No licence is claimed here.
+- **Author:** CSS1 Test Suite, a joint effort of the World Wide Web Consortium, the National Institute of Standards and Technology and Case Western Reserve University, mainly written by Eric Meyer (CWRU), Håkon Wium Lie (W3C) and Tim Boland (NIST); Test 5.5.26c derives from the box model "acid test" of Todd Fahrner, re-used with his permission (https://www.w3.org/Style/CSS/Test/CSS1/current/tsack.html)
+- **Licence:** W3C Document License - https://www.w3.org/copyright/document-license-2023/ . The suite pages carry no notice of their own; W3C publishes documents on its site under this licence unless they state otherwise (https://www.w3.org/copyright/intellectual-rights/). Copyright © 1998 World Wide Web Consortium.
 - **Changes:** None; both files are byte-for-byte copies.
 
 ## acid2
