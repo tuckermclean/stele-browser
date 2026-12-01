@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| done | D01, S01, S04 | H03, H05, S06, S07, S08 | L |
+| done | D01, S01, S04 | G04, G07, H03, H05, S06, S07, S08 | L |
 
 **Owns:** `src/style/parser.rs`, `src/style/selector.rs`, `src/style/media.rs`
 

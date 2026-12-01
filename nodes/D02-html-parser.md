@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| done | D01 | F05, H03, H05 | M |
+| done | D01 | F05, G01, G02, G03, G04, G05, G06, G07, H03, H05 | M |
 
 **Owns:** `src/dom/parser.rs`
 

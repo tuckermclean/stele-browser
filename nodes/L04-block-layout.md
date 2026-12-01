@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| done | S02, I01, T03, L01, L02, L03 | none | L |
+| done | S02, I01, T03, L01, L02, L03 | G03, G05 | L |
 
 **Owns:** `src/layout/block.rs`
 

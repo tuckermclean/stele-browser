@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| done | F01 | F04 | S |
+| done | F01 | F04, G01 | S |
 
 **Owns:** `src/fetch/cookies.rs`
 

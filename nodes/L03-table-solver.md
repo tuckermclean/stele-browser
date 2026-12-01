@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| done | L01, S02 | L04 | M |
+| done | L01, S02 | G03, L04 | M |
 
 **Owns:** `src/layout/table.rs`, `src/layout/table_layout.rs`
 

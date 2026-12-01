@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| done | D01, S01, S02, S03, S04, S05, S06 | H01, H03, H04, H05, S08 | S |
+| done | D01, S01, S02, S03, S04, S05, S06 | G02, G04, G05, G07, H01, H03, H04, H05, S08 | S |
 
 **Owns:** `src/style/mod.rs`, `src/style/author.rs`
 

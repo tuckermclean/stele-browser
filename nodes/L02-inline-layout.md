@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| done | L01, S02, I01, T03 | L04, L05 | M |
+| done | L01, S02, I01, T03 | G03, L04, L05 | M |
 
 **Owns:** `src/layout/inline.rs`
 

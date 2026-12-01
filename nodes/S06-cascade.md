@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| done | D01, S02, S04, S05 | H03, H05, L05, S07 | L |
+| done | D01, S02, S04, S05 | G02, G03, G04, G05, G06, G07, H03, H05, L05, S07 | L |
 
 **Owns:** `src/style/cascade.rs`, `src/style/ua.rs`
 

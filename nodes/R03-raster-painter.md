@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| done | L01, S02, S03, I01, T02, T03, R01 | H05 | L |
+| done | L01, S02, S03, I01, T02, T03, R01 | G02, G05, G06, G07, H05 | L |
 
 **Owns:** `src/backend/raster.rs`
 
