@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| done | B01 | B03, G02, G04, G05, G06, G07 | M |
+| done | B01 | B03, B04, B05, B06, B07, G02, G04, G05, G06, G07 | M |
 
 **Owns:** `accept.sh`, `ci/`
 

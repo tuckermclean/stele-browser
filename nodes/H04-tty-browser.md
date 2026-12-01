@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| done | D01, D03, F01, S02, S07, L01, R01, R02, H02 | H01, H05 | M |
+| done | D01, D03, F01, S02, S07, L01, R01, R02, H02 | H01, H05, H07 | M |
 
 **Owns:** `src/browser.rs`
 

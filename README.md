@@ -65,6 +65,13 @@ stele <url>                                  # interactive (tty / framebuffer / 
 
 See `stele --help` / [`src/main.rs`](src/main.rs) for the current flag set.
 
+**Which interactive backend `stele <url>` uses** (decided in DECISIONS.md D78, built by node H07): it opens an
+X11 window when it can reach a display (`$DISPLAY` set and the connection succeeds); otherwise it draws on the
+console framebuffer when one opens; otherwise it runs the terminal shell. Each step down prints one line on
+stderr saying which backend it took and why the one above failed. `--x11 <url>`, `--fb <url>` and
+`--tty <url>` force one backend; a forced backend that cannot open exits non-zero with the reason and does not
+fall back. The `--headless` renders, `--chrome` screenshots included, do not depend on this choice.
+
 ## Acceptance is the definition of done
 
 `./accept.sh` **is** Stele's definition of DONE — exit 0 means acceptance. It is a
