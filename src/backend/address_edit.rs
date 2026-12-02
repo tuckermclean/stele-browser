@@ -59,9 +59,8 @@ impl AddressEdit {
     /// Insert `c` at the cursor and advance the cursor by one. Filters to
     /// printable, non-control chars (`!c.is_control()`) — belt-and-suspenders
     /// totality guard against a hostile/misbehaving caller, not a live bug
-    /// fix (today's only caller, `classify_x11_intent`, passes through
-    /// protolith's decoded `Key::Character`, which is not a control char
-    /// for a plain key press). Silently drops the insert once `buffer` is
+    /// fix (today's only caller, `keysym_to_key`, never emits a control
+    /// char via `X11Key::Char`). Silently drops the insert once `buffer` is
     /// already at [`MAX_LEN`] chars.
     pub fn insert_char(&mut self, c: char) {
         if c.is_control() {

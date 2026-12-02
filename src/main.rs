@@ -1763,8 +1763,8 @@ fn x11_point_in_rect(rect: Rect, x: i16, y: i16) -> bool {
 /// means and how it's counted.
 ///
 /// Returns whether the INITIAL `protolith::x11::Connection::open()`
-/// succeeded -- `false` only when that very first connect attempt fails (a
-/// stale/unreachable `$DISPLAY`), so a caller can fall back to another shell
+/// succeeded -- `false` only when that very first call fails (no reachable
+/// server, or a setup protolith cannot use, e.g. no TrueColor visual), so a caller can fall back to another shell
 /// instead of the connect failure being fatal by construction. Deliberately
 /// NOT what it sounds like for every other failure mode: once connected,
 /// every LATER setup failure (window creation) is a genuine, unexpected
@@ -2294,7 +2294,7 @@ fn print_x11_stats(stats: &X11Stats) {
 ///
 /// `address_focused == false`: `q`/`Escape` quit, `Up`/`Down` scroll a line,
 /// `PageUp`/`PageDown` a window height, `F5` reloads, the mouse wheel
-/// scrolls `X11_LINE_SCROLL` per notch.
+/// scrolls `X11_LINE_SCROLL` per notch.  A horizontal-only wheel (`dy == 0`) is `None`.
 ///
 /// `address_focused == true`: the same key events route to
 /// `XIntent::Edit(EditIntent)` instead -- typing `q` inserts a `q` rather
@@ -2316,8 +2316,8 @@ fn classify_x11_intent(ev: &protolith::x11::Event, height: u32, address_focused:
     use protolith::x11::{Event, Key, MouseButton};
     use stele::backend::x11::{EditIntent, XIntent};
     match ev {
-        Event::Scroll { dy, .. } if !address_focused => Some(XIntent::ScrollBy(dy.saturating_mul(X11_LINE_SCROLL as i32))),
-        Event::Scroll { .. } => None,
+        Event::Scroll { dy, .. } if !address_focused && *dy != 0 => Some(XIntent::ScrollBy(dy.saturating_mul(X11_LINE_SCROLL as i32))),
+        Event::Scroll { .. } => None, // focused, or horizontal-only (dy == 0)
         Event::Button { button: MouseButton::Left, pressed: true, x, y, .. } => {
             Some(XIntent::Click { x: (*x).clamp(i16::MIN as i32, i16::MAX as i32) as i16, y: (*y).clamp(i16::MIN as i32, i16::MAX as i32) as i16 })
         }
@@ -2335,7 +2335,14 @@ fn classify_x11_intent(ev: &protolith::x11::Event, height: u32, address_focused:
             // focus (see doc comment above) -- checked before the
             // `address_focused` split so it can never be swallowed/routed
             // to `Edit(Insert('q'))` like a bare `q` is while focused.
-            if modifiers.ctrl && *key == Key::Character('q') {
+            // Caps Lock is ignored (as before R07): protolith delivers `Q`
+            // with Caps Lock on, which still counts as `q`; Shift+q does not.
+            let is_q = match key {
+                Key::Character('q') => true,
+                Key::Character('Q') => modifiers.caps_lock && !modifiers.shift,
+                _ => false,
+            };
+            if modifiers.ctrl && is_q {
                 return Some(XIntent::Quit);
             }
 
@@ -2357,7 +2364,8 @@ fn classify_x11_intent(ev: &protolith::x11::Event, height: u32, address_focused:
             }
 
             match key {
-                Key::Escape | Key::Character('q') => Some(XIntent::Quit),
+                Key::Escape => Some(XIntent::Quit),
+                _ if is_q => Some(XIntent::Quit),
                 Key::Up => Some(XIntent::ScrollBy(-(X11_LINE_SCROLL as i32))),
                 Key::Down => Some(XIntent::ScrollBy(X11_LINE_SCROLL as i32)),
                 Key::PageUp => Some(XIntent::ScrollBy(-(height as i32))),
