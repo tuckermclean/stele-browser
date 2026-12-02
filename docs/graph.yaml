@@ -264,7 +264,7 @@ nodes:
     name: x11-client
     deps: [L01]
     track: done
-    status: imported
+    status: pinned
     owns: ["src/backend/x11.rs"]
     summary: "The hand-written X11 client of --x11: DISPLAY and Xauthority parsing, the setup handshake, request encoders with PutImage banding, keyboard mapping and keysyms, event parsing, intent coalescing, pixel hit-testing of links and image maps, and the XConnection socket shim."
   - id: H01
