@@ -137,6 +137,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "protolith"
+version = "0.1.0"
+source = "git+https://github.com/tuckermclean/protolith?rev=b95c26d6453ee53b01caf8d1acebc2d65a07a7c8#b95c26d6453ee53b01caf8d1acebc2d65a07a7c8"
+
+[[package]]
 name = "quote"
 version = "1.0.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -216,6 +221,7 @@ dependencies = [
  "gif",
  "jpeg-decoder",
  "png",
+ "protolith",
  "rustix",
  "taffy",
 ]

@@ -53,6 +53,15 @@ Cargo dependency of `stele`.
    This is the taffy repository's own MIT text (matches its `Cargo.toml`'s
    `license = "MIT"` field exactly) -- taffy the crate ships no license
    file, but the source repository the crate is built from does.
+   A license expression containing `AND` (today only `protolith`'s
+   `(MIT OR Apache-2.0) AND OFL-1.1`) cannot be discharged by one choice:
+   its spdx id is the WHOLE expression, and its text is one block made of
+   the package's own `LICENSE-MIT` (the uniform MIT choice for the `OR`
+   part) followed by the package's own OFL-1.1 text, `third_party/
+   terminus-font/OFL.TXT` under the package's manifest dir. Git packages
+   live under `~/.cargo/git/checkouts/<repo>-<hash>/<rev>/`, not the
+   registry; the manifest dir cargo metadata reports is used either way.
+   Any other `AND` expression errors loudly until given an explicit source.
 5. Content-hashes (SHA-256, after normalizing line endings to `\n` and
    trimming trailing blank lines -- no other text alteration, attribution
    text is not "cleaned up") every chosen license text and dedupes
@@ -130,6 +139,11 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE."""
+
+# protolith's `(MIT OR Apache-2.0) AND OFL-1.1`: MIT text + the bundled
+# Terminus font's OFL-1.1 text, both from the package's own checkout.
+PROTOLITH_SPDX = "(MIT OR Apache-2.0) AND OFL-1.1"
+PROTOLITH_OFL_PATH = "third_party/terminus-font/OFL.TXT"
 
 # Crates whose own compiled artifact never links into `stele-i486` (excluded
 # by construction, not by this list -- see step 2 above) end up here for
@@ -218,6 +232,9 @@ def choose_spdx(license_expr: str) -> str:
     # (bitflags 1.3.2 uses the old "MIT/Apache-2.0" form).
     import re
 
+    if re.search(r"\sAND\s", license_expr):
+        return license_expr.strip()
+
     tokens = [t.strip() for t in re.split(r"\s+OR\s+|/", license_expr) if t.strip()]
     for preferred in ("MIT", "Zlib"):
         if preferred in tokens:
@@ -231,6 +248,15 @@ def find_license_text(manifest_path: str, spdx: str, name: str, version: str) ->
     if name == "taffy":
         return TAFFY_LICENSE_TEXT
     manifest_dir = Path(manifest_path).parent
+    if " AND " in spdx:
+        if spdx != PROTOLITH_SPDX or name != "protolith":
+            raise SystemExit(
+                f"error: no explicit license source for AND-expression {spdx!r} ({name} {version}) "
+                "-- add one, mirroring protolith's above"
+            )
+        mit = (manifest_dir / "LICENSE-MIT").read_text(encoding="utf-8")
+        ofl = (manifest_dir / PROTOLITH_OFL_PATH).read_text(encoding="utf-8")
+        return normalize(mit) + "\n" + normalize(ofl)
     files = [f.name for f in manifest_dir.iterdir() if f.is_file()]
     token = spdx.upper().replace(" ", "")
 
