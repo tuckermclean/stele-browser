@@ -300,3 +300,107 @@ fn h06_ac1_frameset_load_fails_after_requesting_only_the_document() {
     }
     assert_eq!(server.total(), 1, "H06-AC-1: a frameset load requested only the document");
 }
+
+// ---------------------------------------------------------------------------
+// R07 pins: B01-AC-8 (release profile) and the parts of H05-AC-20 the node's
+// change can break (`--x11` connect failure, auto-detect fallback line).
+
+#[test]
+fn r07_b01_ac8_release_profile_is_size_first_and_aborts() {
+    let toml = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")).expect("read Cargo.toml");
+    let mut in_table = false;
+    let mut got: Vec<(String, String)> = Vec::new();
+    for line in toml.lines() {
+        let l = line.trim();
+        if l.starts_with('[') {
+            in_table = l == "[profile.release]";
+            continue;
+        }
+        if in_table && !l.is_empty() && !l.starts_with('#') {
+            if let Some((k, v)) = l.split_once('=') {
+                got.push((k.trim().to_string(), v.trim().to_string()));
+            }
+        }
+    }
+    let want = [
+        ("opt-level", "\"z\""),
+        ("lto", "\"fat\""),
+        ("codegen-units", "1"),
+        ("panic", "\"abort\""),
+        ("strip", "true"),
+    ];
+    for (k, v) in want {
+        let found: Vec<&str> = got.iter().filter(|(gk, _)| gk == k).map(|(_, gv)| gv.as_str()).collect();
+        assert_eq!(found, vec![v], "B01-AC-8: [profile.release] {k} must be {v}");
+    }
+    assert_eq!(got.len(), want.len(), "B01-AC-8: [profile.release] holds exactly these keys: {got:?}");
+}
+
+/// Runs stele with a controlled environment and an unreachable display;
+/// returns (exit code, stderr). Killed after a timeout so it cannot hang.
+fn r07_run_unreachable_display(args: &[&str]) -> (Option<i32>, String) {
+    use std::io::Read;
+    use std::process::Stdio;
+    let scratch = std::env::temp_dir().join(format!("R07-x11-{}-{}", std::process::id(), args.len()));
+    std::fs::create_dir_all(&scratch).expect("scratch");
+    let page = scratch.join("page.html");
+    std::fs::write(&page, "<!DOCTYPE html><html><body><p>R07</p></body></html>").expect("page");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_stele"));
+    cmd.args(args)
+        .arg(&page)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", &scratch)
+        .env("DISPLAY", ":977")
+        .env("XAUTHORITY", scratch.join("no-such-xauthority"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().expect("spawn stele");
+    let mut err = child.stderr.take().expect("stderr");
+    let reader = std::thread::spawn(move || {
+        let mut s = String::new();
+        let mut buf = Vec::new();
+        let _ = err.read_to_end(&mut buf);
+        s.push_str(&String::from_utf8_lossy(&buf));
+        s
+    });
+    let start = std::time::Instant::now();
+    let code = loop {
+        if let Some(st) = child.try_wait().expect("wait") {
+            break st.code();
+        }
+        if start.elapsed() > std::time::Duration::from_secs(20) {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    let stderr = reader.join().expect("reader");
+    let _ = std::fs::remove_dir_all(&scratch);
+    (code, stderr)
+}
+
+#[test]
+fn r07_h05_ac20_explicit_x11_without_a_server_exits_1() {
+    let (code, stderr) = r07_run_unreachable_display(&["--x11"]);
+    assert_eq!(code, Some(1), "H05-AC-20: explicit --x11 with no X server exits 1; stderr: {stderr}");
+    assert!(
+        stderr.lines().any(|l| l.starts_with("stele: --x11: could not connect to the X server")),
+        "H05-AC-20: stderr names the --x11 connect failure; stderr: {stderr}"
+    );
+}
+
+#[test]
+fn r07_h05_ac20_auto_detect_falls_back_to_the_terminal_shell_with_a_notice() {
+    let (_code, stderr) = r07_run_unreachable_display(&[]);
+    assert!(
+        stderr.lines().any(|l| l == "stele: no reachable X server; falling back to the terminal shell"),
+        "H05-AC-20: unreachable DISPLAY prints the fallback line; stderr: {stderr}"
+    );
+    assert!(
+        !stderr.contains("--x11: could not connect"),
+        "H05-AC-20: the auto-detect path is not the explicit --x11 error; stderr: {stderr}"
+    );
+}
