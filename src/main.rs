@@ -3480,6 +3480,37 @@ mod tests {
         assert_eq!(classify_x11_intent(&down, 600, true), None, "wheel-down must not scroll while the address bar is focused");
     }
 
+    /// R07: protolith applies Caps Lock when it decodes a key, so with Caps
+    /// Lock on `q` arrives as `Character('Q')` with `caps_lock` set. Before
+    /// R07 Stele ignored Caps Lock: plain `q` and Ctrl+Q both quit.
+    #[test]
+    fn classify_x11_intent_caps_lock_does_not_stop_q_from_quitting() {
+        use stele::backend::x11::XIntent;
+        let caps_q = |ctrl: bool, shift: bool, caps_lock: bool| Event::Key {
+            window: WindowId::from_xid(1),
+            key: Key::Character('Q'),
+            keysym: 0x51,
+            keycode: 24,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers { ctrl, shift, caps_lock, ..Modifiers::default() },
+        };
+
+        assert_eq!(classify_x11_intent(&caps_q(false, false, true), 600, false), Some(XIntent::Quit), "Caps Lock + q unfocused still quits");
+        assert_eq!(classify_x11_intent(&caps_q(true, false, true), 600, false), Some(XIntent::Quit), "Ctrl+Q with Caps Lock quits unfocused");
+        assert_eq!(classify_x11_intent(&caps_q(true, false, true), 600, true), Some(XIntent::Quit), "Ctrl+Q with Caps Lock quits focused");
+        assert_eq!(classify_x11_intent(&caps_q(false, true, false), 600, false), None, "Shift+q (no Caps Lock) unfocused never quit");
+    }
+
+    /// R07: only vertical wheel notches scroll; a horizontal one is ignored.
+    #[test]
+    fn classify_x11_intent_horizontal_wheel_is_none() {
+        for dx in [1, -1] {
+            let ev = Event::Scroll { window: WindowId::from_xid(1), dx, dy: 0, x: 0, y: 0, modifiers: Modifiers::default() };
+            assert_eq!(classify_x11_intent(&ev, 600, false), None, "horizontal wheel dx={dx} must not scroll");
+        }
+    }
+
     /// `packet/chrome-ux-fixes`: Ctrl+Q quits regardless of address-bar
     /// focus; plain `q` keeps its existing, focus-dependent behavior
     /// (quits unfocused, inserts while focused -- already pinned by the two
