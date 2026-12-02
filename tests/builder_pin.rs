@@ -176,3 +176,335 @@ fn b03_ac7_x11_smoke_is_non_gating() {
         "x11-smoke job has `continue-on-error: true`"
     );
 }
+
+// ---------------------------------------------------------------------------------------
+// B06's own tests: the builder pin file, its use in the workflows, the audit layer and
+// its rebuild workflow. Every subject is read as text from a repository file; a missing
+// file makes the test fail with a clear message.
+// ---------------------------------------------------------------------------------------
+
+const B06_REF_PREFIX: &str = "ghcr.io/tuckermclean/monolith-builder@sha256:";
+
+fn b06_read(rel: &str) -> String {
+    let p = format!("{}/{}", env!("CARGO_MANIFEST_DIR"), rel);
+    fs::read_to_string(&p).unwrap_or_else(|e| panic!("B06: cannot read `{rel}` ({p}): {e}"))
+}
+
+fn b06_is_hex(s: &str, n: usize) -> bool {
+    s.len() == n && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn b06_ref_ok(s: &str) -> bool {
+    s.strip_prefix(B06_REF_PREFIX).is_some_and(|d| b06_is_hex(d, 64))
+}
+
+/// The pin file's single reference (panics unless there is exactly one non-comment line).
+fn b06_pin_ref() -> String {
+    let t = b06_read("ci/monolith-builder.image");
+    let v: Vec<&str> = t.lines().filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#')).collect();
+    assert_eq!(v.len(), 1, "ci/monolith-builder.image must hold exactly one non-comment line: {v:?}");
+    v[0].to_string()
+}
+
+/// (file name, text) of every file directly under .github/workflows/.
+fn b06_workflow_files() -> Vec<(String, String)> {
+    let dir = format!("{}/.github/workflows", env!("CARGO_MANIFEST_DIR"));
+    let mut out = Vec::new();
+    for e in fs::read_dir(&dir).unwrap_or_else(|e| panic!("B06: cannot read {dir}: {e}")) {
+        let e = e.expect("dir entry");
+        if e.path().is_file() {
+            let name = e.file_name().to_string_lossy().to_string();
+            let text = fs::read_to_string(e.path()).unwrap_or_else(|e| panic!("B06: read {name}: {e}"));
+            out.push((name, text));
+        }
+    }
+    out.sort();
+    assert!(!out.is_empty(), "no workflow files");
+    out
+}
+
+/// Lines of a workflow with comments and blanks dropped.
+fn b06_code_lines(text: &str) -> Vec<String> {
+    text.lines()
+        .filter(|l| !l.trim_start().starts_with('#') && !l.trim().is_empty())
+        .map(|l| l.to_string())
+        .collect()
+}
+
+/// Jobs of a workflow: (name, lines after the `  name:` line).
+fn b06_jobs(lines: &[String]) -> Vec<(String, Vec<String>)> {
+    let start = lines.iter().position(|l| l.trim_end() == "jobs:").expect("workflow has `jobs:`");
+    let body: Vec<String> = lines[start + 1..].iter().take_while(|l| indent(l) > 0).cloned().collect();
+    let mut out: Vec<(String, Vec<String>)> = Vec::new();
+    for l in body {
+        if indent(&l) == 2 && l.trim_end().ends_with(':') {
+            out.push((l.trim().trim_end_matches(':').to_string(), Vec::new()));
+        } else if let Some(cur) = out.last_mut() {
+            cur.1.push(l);
+        }
+    }
+    out
+}
+
+fn b06_unquote(s: &str) -> &str {
+    let s = s.trim();
+    s.trim_matches(|c| c == '"' || c == '\'')
+}
+
+#[test]
+fn b06_ac1_pin_file_holds_one_digest_reference() {
+    let r = b06_pin_ref();
+    assert!(b06_ref_ok(&r), "pin line is not `{B06_REF_PREFIX}<64 lowercase hex>` exactly: `{r}`");
+}
+
+#[test]
+fn b06_ac2_no_workflow_names_the_builder_image_directly() {
+    let pin = b06_pin_ref();
+    let digest = pin.strip_prefix(B06_REF_PREFIX).unwrap_or_else(|| panic!("pin not a digest ref: {pin}"));
+    for (name, text) in b06_workflow_files() {
+        for (i, l) in text.lines().enumerate() {
+            let at = format!("{name}:{}: {l}", i + 1);
+            assert!(!l.contains("monolith-builder@"), "digest ref of the builder image: {at}");
+            assert!(!l.contains("monolith-builder:"), "tag of the builder image: {at}");
+            assert!(!l.contains(digest), "the pin file's digest: {at}");
+            let mut rest = l;
+            while let Some(p) = rest.find("sha256:") {
+                let after = &rest[p + 7..];
+                assert!(after.len() < 64 || !b06_is_hex(&after[..64], 64), "a sha256:<64 hex> digest: {at}");
+                rest = after;
+            }
+        }
+    }
+}
+
+fn b06_needs(head: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let Some(p) = head.iter().position(|l| indent(l) == 4 && l.trim_start().starts_with("needs:")) else {
+        return out;
+    };
+    let v = head[p].trim_start()["needs:".len()..].trim();
+    if !v.is_empty() {
+        for x in v.trim_matches(|c| c == '[' || c == ']').split(',') {
+            out.push(b06_unquote(x).to_string());
+        }
+    } else {
+        for l in head[p + 1..].iter().take_while(|l| indent(l) > 4) {
+            if let Some(x) = l.trim_start().strip_prefix("- ") {
+                out.push(b06_unquote(x).to_string());
+            }
+        }
+    }
+    out
+}
+
+fn b06_check_resolve_use(file: &str) {
+    let text = b06_read(&format!(".github/workflows/{file}"));
+    let lines = b06_code_lines(&text);
+    let jobs = b06_jobs(&lines);
+    let ri = jobs
+        .iter()
+        .find(|(n, _)| n == "resolve-image")
+        .unwrap_or_else(|| panic!("{file}: no job `resolve-image`"));
+    let body = ri.1.join("\n");
+    assert!(body.contains("ci/monolith-builder.image"), "{file}: resolve-image does not read ci/monolith-builder.image");
+    assert!(
+        body.contains(r"^ghcr\.io/tuckermclean/monolith-builder@sha256:[0-9a-f]{64}$"),
+        "{file}: resolve-image lacks the validation regex"
+    );
+    let mut with_container = 0;
+    for (name, j) in &jobs {
+        let head: Vec<String> = j.iter().take_while(|l| l.trim_end() != "    steps:").cloned().collect();
+        let Some(c) = head.iter().position(|l| indent(l) == 4 && l.trim_start().starts_with("container:")) else {
+            continue;
+        };
+        with_container += 1;
+        let inline = head[c].trim_start()["container:".len()..].trim().to_string();
+        assert!(inline.is_empty(), "{file}: job {name}: container must be a block with `image:`, got `{inline}`");
+        let image = head[c + 1..]
+            .iter()
+            .take_while(|l| indent(l) > 4)
+            .find(|l| indent(l) == 6 && l.trim_start().starts_with("image:"))
+            .unwrap_or_else(|| panic!("{file}: job {name}: container has no image:"))
+            .trim_start()["image:".len()..]
+            .trim()
+            .to_string();
+        let v = b06_unquote(&image);
+        let ok = v
+            .strip_prefix("${{")
+            .and_then(|r| r.strip_suffix("}}"))
+            .map(|r| r.trim())
+            .and_then(|r| r.strip_prefix("needs.resolve-image.outputs."))
+            .is_some_and(|o| !o.is_empty() && o.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'));
+        assert!(ok, "{file}: job {name}: image must be `${{{{ needs.resolve-image.outputs.<name> }}}}`, got `{image}`");
+        assert!(b06_needs(&head).iter().any(|n| n == "resolve-image"), "{file}: job {name}: needs lacks resolve-image");
+    }
+    assert!(with_container > 0, "{file}: no job with a container");
+}
+
+#[test]
+fn b06_ac2_container_jobs_use_the_resolve_image_output() {
+    for f in ["build-substrate.yml", "m0-acceptance.yml"] {
+        b06_check_resolve_use(f);
+    }
+}
+
+/// Logical lines of a Dockerfile: backslash continuations joined, comments dropped.
+fn b06_dockerfile_lines(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for raw in text.lines() {
+        if cur.is_empty() && (raw.trim_start().starts_with('#') || raw.trim().is_empty()) {
+            continue;
+        }
+        if let Some(s) = raw.trim_end().strip_suffix('\\') {
+            cur.push_str(s);
+            cur.push(' ');
+        } else {
+            cur.push_str(raw);
+            out.push(std::mem::take(&mut cur));
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+fn b06_script_version(script: &str, var: &str) -> String {
+    let key = format!("{var}=\"");
+    let l = script
+        .lines()
+        .find(|l| l.trim_start().starts_with(&key))
+        .unwrap_or_else(|| panic!("ci/ensure-audit-tools.sh has no {var}=\"...\""));
+    let r = &l.trim_start()[key.len()..];
+    r[..r.find('"').expect("closing quote")].to_string()
+}
+
+/// Segments (split on &&, ||, ;) of a logical line that contain `cargo install`.
+fn b06_install_segments(line: &str) -> Vec<Vec<String>> {
+    let flat = line.replace("&&", ";").replace("||", ";");
+    flat.split(';')
+        .filter(|s| s.contains("cargo install"))
+        .map(|s| s.split_whitespace().map(|t| b06_unquote(t).to_string()).collect())
+        .collect()
+}
+
+#[test]
+fn b06_ac4_audit_dockerfile_from_pin_and_exact_installs() {
+    let pin = b06_pin_ref();
+    let df = b06_read("tools/monolith-builder-audit.Dockerfile");
+    let lines = b06_dockerfile_lines(&df);
+    let froms: Vec<&String> = lines
+        .iter()
+        .filter(|l| l.split_whitespace().next().is_some_and(|w| w.eq_ignore_ascii_case("FROM")))
+        .collect();
+    assert_eq!(froms.len(), 1, "exactly one FROM expected: {froms:?}");
+    let image = froms[0]
+        .split_whitespace()
+        .skip(1)
+        .find(|t| !t.starts_with("--"))
+        .expect("FROM has an image");
+    assert_eq!(image, pin, "FROM image must equal the pin file's reference literally");
+
+    let script = b06_read("ci/ensure-audit-tools.sh");
+    let want = [
+        ("cargo-auditable", b06_script_version(&script, "CARGO_AUDITABLE_VERSION")),
+        ("cargo-audit", b06_script_version(&script, "CARGO_AUDIT_VERSION")),
+    ];
+    let mut all: Vec<Vec<String>> = Vec::new();
+    for l in &lines {
+        if l.contains("cargo install") {
+            assert!(!l.contains("||"), "no fallback (`||`) on a cargo install line: {l}");
+            all.extend(b06_install_segments(l));
+        }
+    }
+    assert_eq!(all.len(), 2, "exactly two `cargo install` (one per tool), got {all:?}");
+    for (tool, ver) in &want {
+        let segs: Vec<&Vec<String>> = all
+            .iter()
+            .filter(|s| s.iter().any(|t| t == tool || t.starts_with(&format!("{tool}@"))))
+            .collect();
+        assert_eq!(segs.len(), 1, "exactly one cargo install of {tool}: {all:?}");
+        let s = segs[0];
+        let got = s
+            .iter()
+            .enumerate()
+            .find_map(|(i, t)| {
+                if t == "--version" {
+                    s.get(i + 1).cloned()
+                } else if let Some(v) = t.strip_prefix("--version=") {
+                    Some(v.to_string())
+                } else {
+                    t.strip_prefix(&format!("{tool}@")).map(|v| v.to_string())
+                }
+            })
+            .unwrap_or_else(|| panic!("{tool}: no version in {s:?}"));
+        assert_eq!(&got, ver, "{tool} version must equal ci/ensure-audit-tools.sh's");
+        assert!(s.iter().any(|t| t == "--locked"), "{tool}: --locked missing: {s:?}");
+        let root = s.iter().enumerate().any(|(i, t)| {
+            (t == "--root" && s.get(i + 1).is_some_and(|v| v == "/usr/local")) || t == "--root=/usr/local"
+        });
+        assert!(root, "{tool}: --root /usr/local missing: {s:?}");
+        for t in s {
+            assert!(
+                !t.starts_with("--features") && t != "--no-default-features" && t != "-F",
+                "{tool}: feature flag `{t}` not allowed"
+            );
+        }
+    }
+}
+
+#[test]
+fn b06_ac5_rebuild_workflow_dispatch_only_pinned_and_pushes_to_audit_image() {
+    let f = ".github/workflows/rebuild-monolith-builder.yml";
+    let text = b06_read(f);
+    let lines = b06_code_lines(&text);
+
+    // triggers
+    let p = lines
+        .iter()
+        .position(|l| indent(l) == 0 && (l.starts_with("on:") || l.starts_with("\"on\":") || l.starts_with("'on':")))
+        .unwrap_or_else(|| panic!("{f}: no top-level `on:`"));
+    let inline = lines[p].split_once(':').unwrap().1.trim().to_string();
+    let mut trig: Vec<String> = Vec::new();
+    if !inline.is_empty() {
+        for x in inline.trim_matches(|c| c == '[' || c == ']').split(',') {
+            trig.push(b06_unquote(x).to_string());
+        }
+    } else {
+        for l in lines[p + 1..].iter().take_while(|l| indent(l) > 0) {
+            let t = l.trim_start();
+            if let Some(x) = t.strip_prefix("- ") {
+                trig.push(b06_unquote(x).to_string());
+            } else if indent(l) == indent(&lines[p + 1]) {
+                trig.push(b06_unquote(t.split(':').next().unwrap()).to_string());
+            }
+        }
+    }
+    assert_eq!(trig, vec!["workflow_dispatch".to_string()], "{f}: triggers must be workflow_dispatch only");
+
+    // runs-on
+    let runs: Vec<&String> = lines.iter().filter(|l| l.trim_start().trim_start_matches("- ").starts_with("runs-on:")).collect();
+    assert!(!runs.is_empty(), "{f}: no runs-on");
+    for r in runs {
+        assert_eq!(r.trim(), "runs-on: ubuntu-26.04", "{f}: runs-on line");
+    }
+
+    // uses
+    for l in &lines {
+        let t = l.trim_start().trim_start_matches("- ");
+        let Some(v) = t.strip_prefix("uses:") else { continue };
+        let v = b06_unquote(v.split('#').next().unwrap());
+        if v.starts_with("./") {
+            continue;
+        }
+        let owner = v.split('/').next().unwrap();
+        if owner == "actions" || owner == "github" {
+            continue;
+        }
+        let ok = v.rsplit_once('@').is_some_and(|(_, r)| b06_is_hex(r, 40));
+        assert!(ok, "{f}: third-party action not pinned by 40-hex SHA: `{v}`");
+    }
+
+    assert!(text.contains("ghcr.io/tuckermclean/stele-builder-audit"), "{f}: push target stele-builder-audit missing");
+}
