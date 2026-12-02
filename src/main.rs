@@ -3559,94 +3559,63 @@ mod tests {
     // shifted, matching the real GetKeyboardMapping layout Task 2's
     // `keysym_for_keycode` indexes into.
 
-    /// keycode -> (column 0 keysym, column 1 keysym), row-ordered starting
-    /// at `min_keycode = 8`.
-    fn classify_intent_keymap() -> (u8, u8, Vec<u32>) {
-        let min_keycode = 8u8;
-        let keysyms_per_keycode = 2u8;
-        let rows: Vec<(u32, u32)> = vec![
-            (0x71, 0x51),     // 8: 'q' / 'Q'
-            (0xff1b, 0xff1b), // 9: Escape
-            (0xff52, 0xff52), // 10: Up
-            (0xff54, 0xff54), // 11: Down
-            (0xff55, 0xff55), // 12: PageUp
-            (0xff56, 0xff56), // 13: PageDown
-            (0xffc2, 0xffc2), // 14: F5
-            (0xff0d, 0xff0d), // 15: Enter
-            (0xff08, 0xff08), // 16: Backspace
-            (0xffff, 0xffff), // 17: Delete
-            (0xff51, 0xff51), // 18: Left
-            (0xff53, 0xff53), // 19: Right
-            (0xff50, 0xff50), // 20: Home
-            (0xff57, 0xff57), // 21: End
-            (0xff09, 0xff09), // 22: Tab
-        ];
-        let mut keysyms = Vec::with_capacity(rows.len() * 2);
-        for (a, b) in rows {
-            keysyms.push(a);
-            keysyms.push(b);
-        }
-        (min_keycode, keysyms_per_keycode, keysyms)
-    }
+    use protolith::x11::{Event, Key, Modifiers, MouseButton, WindowId};
 
-    fn key_press(keycode: u8, shift: bool) -> stele::backend::x11::XEvent {
-        stele::backend::x11::XEvent::KeyPress { keycode, state: if shift { 0x0001 } else { 0x0000 } }
+    fn key_press(key: Key, shift: bool) -> Event {
+        let modifiers = Modifiers { shift, ..Modifiers::default() };
+        Event::Key { window: WindowId::from_xid(1), key, keysym: 0, keycode: 0, pressed: true, repeat: false, modifiers }
     }
 
     #[test]
     fn classify_x11_intent_unfocused_matches_pre_packet_behavior_exactly() {
         use stele::backend::x11::XIntent;
-        let (min_kc, per_kc, keysyms) = classify_intent_keymap();
         let height = 600u32;
-        let cl = |kc: u8| classify_x11_intent(&key_press(kc, false), min_kc, per_kc, &keysyms, height, false);
+        let cl = |k: Key| classify_x11_intent(&key_press(k, false), height, false);
 
-        assert_eq!(cl(8), Some(XIntent::Quit), "'q'");
-        assert_eq!(cl(9), Some(XIntent::Quit), "Escape");
-        assert_eq!(cl(10), Some(XIntent::ScrollBy(-(X11_LINE_SCROLL as i32))), "Up");
-        assert_eq!(cl(11), Some(XIntent::ScrollBy(X11_LINE_SCROLL as i32)), "Down");
-        assert_eq!(cl(12), Some(XIntent::ScrollBy(-(height as i32))), "PageUp");
-        assert_eq!(cl(13), Some(XIntent::ScrollBy(height as i32)), "PageDown");
-        assert_eq!(cl(14), Some(XIntent::Reload), "F5");
-        assert_eq!(cl(200), None, "unmapped keycode");
+        assert_eq!(cl(Key::Character('q')), Some(XIntent::Quit), "'q'");
+        assert_eq!(cl(Key::Escape), Some(XIntent::Quit), "Escape");
+        assert_eq!(cl(Key::Up), Some(XIntent::ScrollBy(-(X11_LINE_SCROLL as i32))), "Up");
+        assert_eq!(cl(Key::Down), Some(XIntent::ScrollBy(X11_LINE_SCROLL as i32)), "Down");
+        assert_eq!(cl(Key::PageUp), Some(XIntent::ScrollBy(-(height as i32))), "PageUp");
+        assert_eq!(cl(Key::PageDown), Some(XIntent::ScrollBy(height as i32)), "PageDown");
+        assert_eq!(cl(Key::F(5)), Some(XIntent::Reload), "F5");
+        assert_eq!(cl(Key::Insert), None, "a key with no binding");
     }
 
     #[test]
     fn classify_x11_intent_focused_routes_to_edit_and_q_no_longer_quits() {
         use stele::backend::x11::{EditIntent, XIntent};
-        let (min_kc, per_kc, keysyms) = classify_intent_keymap();
         let height = 600u32;
-        let cl = |kc: u8| classify_x11_intent(&key_press(kc, false), min_kc, per_kc, &keysyms, height, true);
+        let cl = |k: Key| classify_x11_intent(&key_press(k, false), height, true);
 
         // The collision fix -- the single most important assertion in this
         // task (design doc Goal #3): 'q' while focused types, never quits.
-        assert_eq!(cl(8), Some(XIntent::Edit(EditIntent::Insert('q'))), "'q' must insert, not quit, while focused");
-        assert_eq!(cl(9), Some(XIntent::Edit(EditIntent::Cancel)), "Escape cancels, doesn't quit");
-        assert_eq!(cl(15), Some(XIntent::Edit(EditIntent::Commit)), "Enter commits");
-        assert_eq!(cl(16), Some(XIntent::Edit(EditIntent::Backspace)));
-        assert_eq!(cl(17), Some(XIntent::Edit(EditIntent::Delete)));
-        assert_eq!(cl(18), Some(XIntent::Edit(EditIntent::Left)));
-        assert_eq!(cl(19), Some(XIntent::Edit(EditIntent::Right)));
-        assert_eq!(cl(20), Some(XIntent::Edit(EditIntent::Home)));
-        assert_eq!(cl(21), Some(XIntent::Edit(EditIntent::End)));
+        assert_eq!(cl(Key::Character('q')), Some(XIntent::Edit(EditIntent::Insert('q'))), "'q' must insert, not quit, while focused");
+        assert_eq!(cl(Key::Escape), Some(XIntent::Edit(EditIntent::Cancel)), "Escape cancels, doesn't quit");
+        assert_eq!(cl(Key::Enter), Some(XIntent::Edit(EditIntent::Commit)), "Enter commits");
+        assert_eq!(cl(Key::Backspace), Some(XIntent::Edit(EditIntent::Backspace)));
+        assert_eq!(cl(Key::Delete), Some(XIntent::Edit(EditIntent::Delete)));
+        assert_eq!(cl(Key::Left), Some(XIntent::Edit(EditIntent::Left)));
+        assert_eq!(cl(Key::Right), Some(XIntent::Edit(EditIntent::Right)));
+        assert_eq!(cl(Key::Home), Some(XIntent::Edit(EditIntent::Home)));
+        assert_eq!(cl(Key::End), Some(XIntent::Edit(EditIntent::End)));
 
         // Global shortcuts and Tab are swallowed while typing.
-        assert_eq!(cl(14), None, "F5 must not reload while typing");
-        assert_eq!(cl(10), None, "Up must not scroll while typing");
-        assert_eq!(cl(11), None, "Down must not scroll while typing");
-        assert_eq!(cl(12), None, "PageUp must not scroll while typing");
-        assert_eq!(cl(13), None, "PageDown must not scroll while typing");
-        assert_eq!(cl(22), None, "Tab is a flagged no-op in both states");
+        assert_eq!(cl(Key::F(5)), None, "F5 must not reload while typing");
+        assert_eq!(cl(Key::Up), None, "Up must not scroll while typing");
+        assert_eq!(cl(Key::Down), None, "Down must not scroll while typing");
+        assert_eq!(cl(Key::PageUp), None, "PageUp must not scroll while typing");
+        assert_eq!(cl(Key::PageDown), None, "PageDown must not scroll while typing");
+        assert_eq!(cl(Key::Tab), None, "Tab is a flagged no-op in both states");
     }
 
     #[test]
     fn classify_x11_intent_shift_column_reaches_through_to_edit_insert() {
-        // Proves Task 2's `column` plumbing reaches all the way through this
-        // function, not just unit-tested in isolation at the x11.rs level:
-        // Shift+'q' (state bit 0 set) must look up column 1 ('Q', keysym
-        // 0x51) and, while focused, insert the SHIFTED char.
+        // Shift+'q': protolith delivers the shifted key already decoded
+        // (Key::Character('Q') with modifiers.shift), and while focused the
+        // SHIFTED char must be inserted.
         use stele::backend::x11::{EditIntent, XIntent};
-        let (min_kc, per_kc, keysyms) = classify_intent_keymap();
-        let out = classify_x11_intent(&key_press(8, true), min_kc, per_kc, &keysyms, 600, true);
+        let out = classify_x11_intent(&key_press(Key::Character('Q'), true), 600, true);
         assert_eq!(out, Some(XIntent::Edit(EditIntent::Insert('Q'))));
     }
 
@@ -3656,23 +3625,23 @@ mod tests {
     /// by `classify_x11_intent_focused_routes_to_edit_and_q_no_longer_quits`.
     #[test]
     fn classify_x11_intent_wheel_scroll_is_gated_on_address_focus() {
-        use stele::backend::x11::{XEvent, XIntent};
-        let (min_kc, per_kc, keysyms) = classify_intent_keymap();
-        let up = XEvent::ButtonPress { button: 4, x: 0, y: 0 };
-        let down = XEvent::ButtonPress { button: 5, x: 0, y: 0 };
+        use stele::backend::x11::XIntent;
+        let wheel = |dy: i32| Event::Scroll { window: WindowId::from_xid(1), dx: 0, dy, x: 0, y: 0, modifiers: Modifiers::default() };
+        let up = wheel(-1);
+        let down = wheel(1);
 
         assert_eq!(
-            classify_x11_intent(&up, min_kc, per_kc, &keysyms, 600, false),
+            classify_x11_intent(&up, 600, false),
             Some(XIntent::ScrollBy(-(X11_LINE_SCROLL as i32))),
             "wheel-up scrolls when unfocused"
         );
         assert_eq!(
-            classify_x11_intent(&down, min_kc, per_kc, &keysyms, 600, false),
+            classify_x11_intent(&down, 600, false),
             Some(XIntent::ScrollBy(X11_LINE_SCROLL as i32)),
             "wheel-down scrolls when unfocused"
         );
-        assert_eq!(classify_x11_intent(&up, min_kc, per_kc, &keysyms, 600, true), None, "wheel-up must not scroll while the address bar is focused");
-        assert_eq!(classify_x11_intent(&down, min_kc, per_kc, &keysyms, 600, true), None, "wheel-down must not scroll while the address bar is focused");
+        assert_eq!(classify_x11_intent(&up, 600, true), None, "wheel-up must not scroll while the address bar is focused");
+        assert_eq!(classify_x11_intent(&down, 600, true), None, "wheel-down must not scroll while the address bar is focused");
     }
 
     /// `packet/chrome-ux-fixes`: Ctrl+Q quits regardless of address-bar
@@ -3681,21 +3650,68 @@ mod tests {
     /// tests above this one).
     #[test]
     fn classify_x11_intent_ctrl_q_quits_focused_or_unfocused() {
-        use stele::backend::x11::{EditIntent, XEvent, XIntent};
-        let (min_kc, per_kc, keysyms) = classify_intent_keymap();
-        let ctrl_q = XEvent::KeyPress { keycode: 8, state: 0x0004 };
+        use stele::backend::x11::{EditIntent, XIntent};
+        let ctrl_q = Event::Key {
+            window: WindowId::from_xid(1),
+            key: Key::Character('q'),
+            keysym: 0x71,
+            keycode: 24,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers { ctrl: true, ..Modifiers::default() },
+        };
 
-        assert_eq!(classify_x11_intent(&ctrl_q, min_kc, per_kc, &keysyms, 600, false), Some(XIntent::Quit), "Ctrl+Q quits while unfocused");
-        assert_eq!(classify_x11_intent(&ctrl_q, min_kc, per_kc, &keysyms, 600, true), Some(XIntent::Quit), "Ctrl+Q quits while focused too -- a chord is never text input");
+        assert_eq!(classify_x11_intent(&ctrl_q, 600, false), Some(XIntent::Quit), "Ctrl+Q quits while unfocused");
+        assert_eq!(classify_x11_intent(&ctrl_q, 600, true), Some(XIntent::Quit), "Ctrl+Q quits while focused too -- a chord is never text input");
 
         // Unchanged plain-`q` behavior, pinned again here for contrast with
         // the Ctrl+Q assertions right above.
-        assert_eq!(classify_x11_intent(&key_press(8, false), min_kc, per_kc, &keysyms, 600, false), Some(XIntent::Quit), "plain 'q' unfocused still quits");
+        assert_eq!(classify_x11_intent(&key_press(Key::Character('q'), false), 600, false), Some(XIntent::Quit), "plain 'q' unfocused still quits");
         assert_eq!(
-            classify_x11_intent(&key_press(8, false), min_kc, per_kc, &keysyms, 600, true),
+            classify_x11_intent(&key_press(Key::Character('q'), false), 600, true),
             Some(XIntent::Edit(EditIntent::Insert('q'))),
             "plain 'q' focused still inserts, unchanged"
         );
+    }
+
+    #[test]
+    fn classify_x11_intent_key_release_is_none() {
+        let modifiers = Modifiers::default();
+        let rel = |k: Key| Event::Key { window: WindowId::from_xid(1), key: k, keysym: 0, keycode: 0, pressed: false, repeat: false, modifiers };
+        for focused in [false, true] {
+            assert_eq!(classify_x11_intent(&rel(Key::Character('q')), 600, focused), None, "release of q, focused={focused}");
+            assert_eq!(classify_x11_intent(&rel(Key::Escape), 600, focused), None, "release of Escape, focused={focused}");
+        }
+    }
+
+    #[test]
+    fn classify_x11_intent_left_click_carries_the_position() {
+        use stele::backend::x11::XIntent;
+        let click = |button: MouseButton, pressed: bool| Event::Button {
+            window: WindowId::from_xid(1),
+            button,
+            pressed,
+            x: 12,
+            y: 34,
+            root_x: 112,
+            root_y: 134,
+            modifiers: Modifiers::default(),
+            time: 0,
+        };
+        assert_eq!(classify_x11_intent(&click(MouseButton::Left, true), 600, false), Some(XIntent::Click { x: 12, y: 34 }));
+        assert_eq!(classify_x11_intent(&click(MouseButton::Left, false), 600, false), None, "a button release is not a click");
+        assert_eq!(classify_x11_intent(&click(MouseButton::Right, true), 600, false), None, "only the left button clicks");
+    }
+
+    #[test]
+    fn classify_x11_intent_resize_and_close() {
+        use stele::backend::x11::XIntent;
+        let w = WindowId::from_xid(1);
+        assert_eq!(classify_x11_intent(&Event::Resized { window: w, width: 800, height: 600 }, 600, false), Some(XIntent::Resize { w: 800, h: 600 }));
+        assert_eq!(classify_x11_intent(&Event::Resized { window: w, width: 0, height: 600 }, 600, false), None, "zero width");
+        assert_eq!(classify_x11_intent(&Event::Resized { window: w, width: 800, height: 0 }, 600, false), None, "zero height");
+        assert_eq!(classify_x11_intent(&Event::CloseRequested { window: w }, 600, false), Some(XIntent::Quit));
+        assert_eq!(classify_x11_intent(&Event::CloseRequested { window: w }, 600, true), Some(XIntent::Quit));
     }
 
     // ------------------------------------------------------- x11_edit_arg
