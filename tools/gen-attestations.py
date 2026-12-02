@@ -28,7 +28,9 @@ Cargo dependency of `stele`.
    graph, confirmed by inspecting every inbound edge -- are excluded).
    `serde_derive` itself is then dropped from the final roster too (it is
    the proc-macro leaf, still build-host-only).
-3. For each surviving package, picks an SPDX id: prefer `MIT` if the
+3. For each surviving package, picks an SPDX id. EXCEPTION: an expression
+   containing `AND` is kept WHOLE as the spdx id (see step 4 for its text).
+   Otherwise prefer `MIT` if the
    package's license expression offers it (uniform MIT-over-Apache-2.0
    choice, §Design 2's reasoning -- smaller text, fully valid discharge of
    a dual `MIT OR Apache-2.0` grant), else `Zlib` if offered, else the
