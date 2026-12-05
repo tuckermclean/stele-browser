@@ -32,6 +32,13 @@ fn slotmap_is_credited_as_zlib_its_sole_license() {
     assert_eq!(find("slotmap").spdx, "Zlib");
 }
 
+
+#[test]
+fn protolith_is_credited_with_its_licence() {
+    // R07-AC-1: protolith (the --x11 wire crate) is in the roster with its
+    // declared licence expression.
+    assert_eq!(find("protolith").spdx, "(MIT OR Apache-2.0) AND OFL-1.1");
+}
 #[test]
 fn build_only_and_windows_only_crates_are_excluded() {
     // proc-macro/build-script-only (never linked into stele-i486):
@@ -97,8 +104,8 @@ fn deps_len_matches_the_real_i486_filtered_runtime_dependency_count() {
     //   adler2, arrayvec, bitflags(1.3.2), bitflags(2.13.1), cfg-if,
     //   color_quant, crc32fast, errno, fdeflate, flate2, gif, jpeg-decoder,
     //   libc, linux-raw-sys, miniz_oxide, png, rustix, serde, serde_core,
-    //   simd-adler32, slotmap, smallvec, taffy, weezl = 24.
-    assert_eq!(DEPS.len(), 24, "DEPS: {:#?}", DEPS.iter().map(|d| (d.name, d.version)).collect::<Vec<_>>());
+    //   protolith, simd-adler32, slotmap, smallvec, taffy, weezl = 25.
+    assert_eq!(DEPS.len(), 25, "DEPS: {:#?}", DEPS.iter().map(|d| (d.name, d.version)).collect::<Vec<_>>());
 }
 
 #[test]
