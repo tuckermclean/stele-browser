@@ -1,0 +1,6 @@
+# The pinned build image (charter C11): one digest reference, the only place it is named.
+# Read by: the resolve-image job of build-substrate.yml and m0-acceptance.yml, and by
+# tools/monolith-builder-audit.Dockerfile's FROM (which must equal the line below).
+# A re-pin changes this file, that Dockerfile FROM, and rust-toolchain.toml if the
+# toolchain moves. Exactly one non-comment line: ghcr.io/.../monolith-builder@sha256:<64 hex>.
+ghcr.io/tuckermclean/monolith-builder@sha256:c8978fe3b56cf6ec1714b1b878997c7082cbf9786caa2b8cbcdbd986169c0daf
