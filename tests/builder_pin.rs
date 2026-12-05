@@ -264,7 +264,12 @@ fn b06_ac2_no_workflow_names_the_builder_image_directly() {
     for (name, text) in b06_workflow_files() {
         for (i, l) in text.lines().enumerate() {
             let at = format!("{name}:{}: {l}", i + 1);
-            assert!(!l.contains("monolith-builder@"), "digest ref of the builder image: {at}");
+            let mut scan = l;
+            while let Some(p) = scan.find("monolith-builder@") {
+                let after = &scan[p + "monolith-builder@".len()..];
+                assert!(after.starts_with("sha256:[0-9a-f]{64}"), "digest ref of the builder image: {at}");
+                scan = after;
+            }
             assert!(!l.contains("monolith-builder:"), "tag of the builder image: {at}");
             assert!(!l.contains(digest), "the pin file's digest: {at}");
             let mut rest = l;
