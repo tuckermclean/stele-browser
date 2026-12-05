@@ -1602,8 +1602,9 @@ fn compose_chrome_window(state: &RenderState, width: u32, height: u32, scroll_y:
 /// comment); takes the connection and `window` explicitly since it's called
 /// from both `run_x11` and [`x11_scroll_to`].
 ///
-/// Returns whether the frame went out; a failure prints to stderr and
-/// leaves the previous frame on screen.
+/// Returns nothing. A failure (building the frame, or the present itself)
+/// prints one line to stderr and is otherwise ignored, so the previous frame
+/// stays on screen and the caller cannot tell it happened.
 fn x11_full_redraw(
     conn: &mut protolith::x11::Connection,
     window: protolith::x11::WindowId,
