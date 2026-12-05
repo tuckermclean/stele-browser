@@ -1417,29 +1417,17 @@ fn load_x11_page(url: &Url, width: u32) -> Result<(Session, RenderState), String
     Session::load(url, width)
 }
 
-/// Window pixel width, the drawable's bits-per-pixel, and the format's
-/// `scanline-pad` (bits) -> the byte stride `PutImage`'s `ZPixmap` data
-/// must use per scanline (rounded UP to `scanline_pad_bits`, per spec —
-/// the same padding convention `backend::fb::FbInfo.stride` already
-/// encodes, just derived here from the X11 setup reply's `PixmapFormat`
-/// instead of `/sys/class/graphics/fb0`'s own `stride` file).
-fn x11_row_stride(width: u32, bpp: u32, scanline_pad_bits: u32) -> u32 {
-    let pad = scanline_pad_bits.max(8);
-    let bits = width.saturating_mul(bpp);
-    let padded_bits = bits.div_ceil(pad) * pad;
-    padded_bits / 8
-}
-
 /// Crop `win_height` rows starting at document row `scroll_y` out of
 /// `surface`'s full-document RGBA8 pixels, into a fresh `width *
-/// win_height * 4`-byte buffer ready for [`fb::convert_to_fb_bytes`].
-/// `backend::fb::convert_to_fb_bytes` alone has no scroll-offset concept
-/// (it always clips to the top-left corner) — this is the scroll step in
-/// front of it. Rows/columns past `surface`'s own bounds (document shorter
-/// than the window, or narrower after a resize) are left `0` (white would
-/// need painting; `0`/black-transparent is what an X11 `PutImage` outside
-/// real content shows, matching every other "surface smaller than target"
-/// convention in this codebase).
+/// win_height * 4`-byte RGBA buffer. Rows/columns past `surface`'s own
+/// bounds (document shorter than the window, or narrower after a resize)
+/// are filled opaque white, the page canvas colour (see the body).
+///
+/// `--x11` no longer calls this: [`x11_full_redraw`] composes a surface of
+/// exactly the window's size and hands its bytes to protolith as they are.
+/// It stays as a unit-tested helper (compiled-out of non-test builds'
+/// warnings by `allow(dead_code)`).
+#[allow(dead_code)]
 fn crop_surface_rows(surface: &MemSurface, width: u32, win_height: u32, scroll_y: u32) -> Vec<u8> {
     let (sw, sh) = stele::surface::Surface::size(surface);
     let bytes = surface.bytes();
@@ -1502,7 +1490,7 @@ enum ScrollBlit {
         copy_h: u32,
         /// Document row the newly-exposed strip starts at (crop source).
         strip_page_y: u32,
-        /// Window row the newly-exposed strip lands at (`PutImage` dst_y_base).
+        /// Window row the newly-exposed strip lands at (window row to repaint).
         strip_dst_y: u32,
         /// Strip row count (0 => nothing new to paint, e.g. a no-op scroll).
         strip_h: u32,
@@ -1551,7 +1539,7 @@ fn scroll_blit(old_scroll: u32, new_scroll: u32, win_h: u32) -> ScrollBlit {
 }
 
 /// Default X11 window size (CSS px) — no `--width`/`--height` flag yet (the
-/// packet brief doesn't ask for one); `ConfigureNotify` (a user resizing
+/// packet brief doesn't ask for one); a `Resized` event (a user resizing
 /// the window) reflows to whatever size the window manager/server actually
 /// grants, same as any other X11 client.
 const DEFAULT_X11_WIDTH: u32 = 1024;
@@ -1600,88 +1588,70 @@ fn compose_chrome_window(state: &RenderState, width: u32, height: u32, scroll_y:
     window
 }
 
-/// Full re-crop + re-convert + re-`PutImage` of the whole window at
-/// `scroll_y` — used for the initial paint, `Expose`'s first-focus setup,
-/// a resize (`ConfigureNotify`), a scroll (see [`x11_scroll_to`]'s own doc
-/// comment for why THAT no longer has its own optimized path), and anything
-/// that changes the CONTENT (reload, navigate), where nothing already on
-/// screen is worth retaining via `CopyArea`. Composes the document band +
-/// chrome bars via [`compose_chrome_window`], then paints through the
-/// server-side `pixmap` back buffer (`PutImage` into `pixmap`, then one
-/// `CopyArea` from `pixmap` to `window` to present) rather than the window
-/// directly — the window is NEVER `PutImage`d. Manual/interactive-only, like
-/// `run_x11` itself (see its own doc comment) — takes `pixmap`/`window`/
-/// `gc`/`depth`/`bpp`/`scanline_pad` as explicit params (rather than closing
-/// over them) since it's called from both `run_x11` and [`x11_scroll_to`].
-#[allow(clippy::too_many_arguments)]
+/// Full recompose + re-present of the whole window at `scroll_y` -- used for
+/// the initial paint, a resize, a scroll (see [`x11_scroll_to`]'s own doc
+/// comment for why THAT has no optimized path), and anything that changes
+/// the CONTENT (reload, navigate), where nothing already on screen is worth
+/// retaining. Composes the document band + chrome bars via
+/// [`compose_chrome_window`], then hands the RGBA bytes to
+/// `protolith::x11::Connection::present` as a `protolith::Frame::rgba8`.
+/// protolith converts to the server's pixel format (alpha is ignored there,
+/// exactly as the old encoder ignored it: the surface is opaque), draws
+/// through its own server-side back buffer, and repaints any later `Expose`
+/// from it. Manual/interactive-only, like `run_x11` itself (see its own doc
+/// comment); takes the connection and `window` explicitly since it's called
+/// from both `run_x11` and [`x11_scroll_to`].
+///
+/// Returns nothing. A failure (building the frame, or the present itself)
+/// prints one line to stderr and is otherwise ignored, so the previous frame
+/// stays on screen and the caller cannot tell it happened.
 fn x11_full_redraw(
-    conn: &mut stele::backend::x11::XConnection,
+    conn: &mut protolith::x11::Connection,
+    window: protolith::x11::WindowId,
     state: &RenderState,
-    pixmap: u32,
-    window: u32,
-    gc: u32,
-    depth: u8,
-    bpp: u32,
-    scanline_pad: u32,
     width: u32,
     height: u32,
     scroll_y: u32,
     chrome_state: &chrome::ChromeState,
 ) {
     let composed = compose_chrome_window(state, width, height, scroll_y, chrome_state);
-    let cropped = crop_surface_rows(&composed, width, height, 0);
-    let stride = x11_row_stride(width, bpp, scanline_pad);
-    let fb_info = fb::FbInfo { width, height, bpp, stride };
-    match fb::convert_to_fb_bytes(&cropped, width, height, fb_info) {
-        Ok(bytes) => {
-            if let Err(e) = conn.put_image(pixmap, gc, width as u16, height as u16, depth, &bytes, stride as usize) {
-                eprintln!("stele: --x11: PutImage failed: {e}");
-            }
-            if let Err(e) = conn.copy_area(pixmap, window, gc, 0, 0, 0, 0, width as u16, height as u16) {
-                eprintln!("stele: --x11: CopyArea (present) failed: {e}");
+    match protolith::Frame::rgba8(composed.bytes(), width, height) {
+        Ok(frame) => {
+            if let Err(e) = conn.present(window, &frame) {
+                eprintln!("stele: --x11: present failed: {e}");
             }
         }
-        Err(e) => eprintln!("stele: --x11: pixel conversion failed: {e}"),
+        Err(e) => eprintln!("stele: --x11: frame build failed: {e}"),
     }
 }
 
 /// Repaint the window for a scroll from `old_scroll_y` to `new_scroll_y`.
 ///
-/// packet/browser-chrome (T3): now ALWAYS a full [`x11_full_redraw`], not
-/// [`scroll_blit`]'s `CopyArea`-the-retained-rows optimization. That
-/// optimization's whole premise was the document filling the ENTIRE window,
-/// so a vertical shift of the window's pixels was also a valid shift of the
-/// document's pixels; with the chrome bars framing a `viewport` band
-/// narrower than the window, a raw `CopyArea` of window rows would drag the
-/// top/status bars around with the scroll (or smear document rows into
-/// them) — wrong on every axis. Reusing/adapting `scroll_blit` to operate on
-/// viewport-relative rows instead is a legitimate nice-to-have (the bars
-/// never move, only `[TOP_H, TOP_H+vh)` needs the retained-rows treatment),
-/// but per this packet's own brief, correctness beats the optimization for
-/// `run_x11` (MANUAL-verify-only, no CI harness) — a full viewport-band
-/// redraw is one `paint_viewport_band` call of `vh` (not `height`) rows plus
-/// two cheap chrome bars, not the whole-document repaint the name might
-/// suggest. `old_scroll_y` is accepted but unused (kept so call sites don't
-/// need to change) — see [`scroll_blit`]'s own doc comment, which is now
-/// dead code kept for its still-correct, still-tested pure logic in case a
-/// future packet wants to wire up the viewport-confined version.
-#[allow(clippy::too_many_arguments)]
+/// packet/browser-chrome (T3): ALWAYS a full [`x11_full_redraw`], not
+/// [`scroll_blit`]'s retained-rows optimization. That optimization's whole
+/// premise was the document filling the ENTIRE window, so a vertical shift
+/// of the window's pixels was also a valid shift of the document's pixels;
+/// with the chrome bars framing a `viewport` band narrower than the window,
+/// a raw blit of window rows would drag the top/status bars around with the
+/// scroll (or smear document rows into them). `protolith::x11::Connection::
+/// scroll` offers the same server-side shift for a chosen area, so a
+/// viewport-confined version is possible later, but correctness beats the
+/// optimization here: a full redraw is one `paint_viewport_band` call of
+/// `vh` (not `height`) rows plus two cheap chrome bars. `old_scroll_y` is
+/// accepted but unused (kept so call sites don't need to change) --
+/// [`scroll_blit`] is dead code kept for its still-correct, still-tested
+/// pure logic.
 fn x11_scroll_to(
-    conn: &mut stele::backend::x11::XConnection,
+    conn: &mut protolith::x11::Connection,
+    window: protolith::x11::WindowId,
     state: &RenderState,
-    pixmap: u32,
-    window: u32,
-    gc: u32,
-    depth: u8,
-    bpp: u32,
-    scanline_pad: u32,
     width: u32,
     height: u32,
     _old_scroll_y: u32,
     new_scroll_y: u32,
     chrome_state: &chrome::ChromeState,
 ) {
-    x11_full_redraw(conn, state, pixmap, window, gc, depth, bpp, scanline_pad, width, height, new_scroll_y, chrome_state);
+    x11_full_redraw(conn, window, state, width, height, new_scroll_y, chrome_state);
 }
 
 /// Session-accumulated debug counters for `run_x11`, printed to stderr on
@@ -1689,33 +1659,31 @@ fn x11_scroll_to(
 /// only -- deliberately no dedicated unit test, same as `run_x11` itself.
 ///
 /// `batches`/`events`/`scrolls`/`frames` are counted exactly, at the site
-/// where the thing actually happens. `copy_areas`/`put_image_bytes` are
-/// honest approximations taken at `run_x11`'s own call sites rather than
-/// threaded through [`x11_full_redraw`]/[`x11_scroll_to`] (which would mean
-/// changing their signatures just to carry a counter out): `copy_areas`
-/// only counts the one explicit `CopyArea` `run_x11` issues itself (the
-/// `Expose` present), and `put_image_bytes` approximates each
-/// [`x11_full_redraw`] call as one full-window `PutImage` of
-/// `width * height * 4` bytes (BGRA8, the fb encoder's most common case --
-/// it undercounts for lower bpp formats and doesn't count
-/// [`x11_scroll_to`]'s partial-strip `PutImage`s at all).
+/// where the thing actually happens. `put_image_bytes` is an honest
+/// approximation taken at `run_x11`'s own call sites rather than threaded
+/// through [`x11_full_redraw`]/[`x11_scroll_to`]: each presented frame counts
+/// as `width * height * 4` bytes (the RGBA bytes handed to protolith; what
+/// goes on the wire depends on the server's pixel format, so it can differ).
+/// `copy_areas` is always `0` now: protolith repaints exposed areas itself
+/// from its own back buffer and never reports it, so `run_x11` issues no
+/// `CopyArea` of its own; the field stays so the printed line keeps its
+/// shape.
 #[derive(Default)]
 struct X11Stats {
-    /// Number of `drain_events` calls (one non-blocking poll-until-empty
-    /// batch each).
+    /// Number of event batches (one blocking wait, then a non-blocking
+    /// poll-until-empty).
     batches: u64,
-    /// Total raw `XEvent`s drained across all batches (pre-coalesce).
+    /// Total protolith events drained across all batches (pre-coalesce).
     events: u64,
     /// Number of times a scroll intent actually moved `scroll_y` and
     /// triggered an [`x11_scroll_to`] repaint.
     scrolls: u64,
-    /// Number of `CopyArea` ops `run_x11` issued directly (the `Expose`
-    /// present path only -- see struct doc).
+    /// Always `0` -- see the struct doc.
     copy_areas: u64,
-    /// Approximate total `PutImage` bytes over the session -- see struct
-    /// doc for the approximation.
+    /// Approximate total bytes of frames presented over the session -- see
+    /// struct doc for the approximation.
     put_image_bytes: u64,
-    /// Number of paint brackets (`begin_frame`/`end_frame` pairs).
+    /// Number of frames presented.
     frames: u64,
 }
 
@@ -1758,77 +1726,58 @@ fn x11_point_in_rect(rect: Rect, x: i16, y: i16) -> bool {
     x >= rect.x && x < rect.x + rect.w as i32 && y >= rect.y && y < rect.y + rect.h as i32
 }
 
-/// `stele --x11 <url>`: open a real X11 window (kdrive/Xfbdev, core
-/// protocol only — see `backend::x11`'s own doc comment for the wire
-/// details) and drive it interactively. Each loop iteration DRAINS every
-/// event currently available (`XConnection::drain_events`, a non-blocking
-/// poll-until-empty batch after one blocking read) rather than acting on
-/// one event at a time, classifies each raw `XEvent` to an `XIntent`
-/// ([`classify_x11_intent`]), and folds the batch with
-/// `xproto::coalesce` (adjacent scrolls sum, adjacent Exposes union to one
-/// damage rect, only the LAST resize in a burst survives) before acting —
-/// this is what keeps the loop responsive under an input burst (a
-/// held-down scroll wheel, a dragged resize) instead of replaying every
-/// individual event's full repaint. `Expose` repaints ONLY the damaged
-/// rect, and does it with a single `CopyArea` off the server-side `pixmap`
-/// back buffer (see below) — zero image bytes back to the server; on the
-/// FIRST `Expose` it also claims keyboard focus (see below). Scroll
-/// intents (arrow keys/PageUp/PageDown/mouse wheel) repaint via
-/// [`x11_scroll_to`] (server-side `CopyArea` of the retained rows +
-/// `PutImage` of only the newly-exposed strip, no re-layout); `F5`
-/// reloads; a left click pixel-hit-tests the current fragment stream and,
-/// on a link hit, navigates; a resize re-lays-out at the new width AND
-/// recreates the pixmap at the new size (the old one is freed first); `q`/
-/// Escape quits.
+/// `stele --x11 <url>`: open a real X11 window through `protolith::x11` (a
+/// core-protocol client that also works on a bitmap-only kdrive/Xfbdev
+/// server) and drive it interactively. Each loop iteration DRAINS every
+/// event currently available (one blocking `wait_event`, then non-blocking
+/// `poll_event`s until empty) rather than acting on one event at a time,
+/// classifies each protolith event to an `XIntent` ([`classify_x11_intent`]),
+/// and folds the batch with `xproto::coalesce` (adjacent scrolls sum, only
+/// the LAST resize in a burst survives) before acting -- this is what keeps
+/// the loop responsive under an input burst (a held-down scroll wheel, a
+/// dragged resize) instead of replaying every individual event's full
+/// repaint. There is no expose handling here: protolith keeps each window's
+/// last presented frame in a server-side back buffer and repaints exposed
+/// areas itself (and gives the window keyboard focus when it is mapped), so
+/// no redraw event reaches this loop. Scroll intents (arrow keys/PageUp/
+/// PageDown/mouse wheel) repaint via [`x11_scroll_to`] (a full recompose of
+/// the viewport band and chrome, no re-layout); `F5` reloads; a left click
+/// pixel-hit-tests the current fragment stream and, on a link hit,
+/// navigates; a resize re-lays-out at the new width (protolith resizes its
+/// own back buffer) and presents a frame of the new size; `q`/Escape (or
+/// the window's close button) quits.
 ///
-/// Every paint (initial, `Expose`, scroll, reload, navigate, resize) goes
-/// through a server-side pixmap double-buffer, NOT the window directly:
-/// `pixmap` is created once up front (window-depth, window-sized) and
-/// recreated on every resize; [`x11_full_redraw`]/[`x11_scroll_to`]
-/// `PutImage`/`CopyArea` INTO `pixmap`, then present it to `window` with
-/// one final `CopyArea`. `Expose` never `PutImage`s at all — it just
-/// re-presents whatever is already sitting in the back buffer.
-///
-/// `SetInputFocus` is deliberately NOT sent right after `MapWindow`: the
-/// window isn't viewable yet at that point, and a real server replies
-/// `BadMatch` (confirmed against a live server: `X BadMatch(8) on
-/// SetInputFocus(major=42)`). Waiting for the first `Expose` guarantees
-/// viewability — and, as a side effect, is what actually GIVES this window
-/// keyboard focus on a WM-less server (Xfbdev/TinyX): under a real window
-/// manager the WM already handled focus, so this is a no-op there.
-///
-/// Deliberately NOT unit-tested — same split as `run_browser`'s own doc
-/// comment: there is no X server in CI to open a window against. Every
-/// pure decision this loop makes (protocol encode/parse, keysym mapping,
-/// intent classification/coalescing, pixel hit-test, scroll-repaint
-/// planning) already IS unit-tested, in `backend::x11` and this module's
-/// own [`scroll_blit`]; this function is thin glue over those plus
-/// [`load_x11_page`]/[`Session::load`]/[`Session::reflow`]/[`crop_surface_rows`]/[`x11_row_stride`]/
-/// [`x11_full_redraw`]/[`x11_scroll_to`]/[`classify_x11_intent`]. Bounded/
-/// total throughout: every socket read goes through `XConnection`'s own
-/// fixed-size-buffer reads, and a page-load/reload/navigate failure prints
-/// to stderr and keeps the previous frame on screen rather than panicking.
+/// Deliberately NOT unit-tested -- same split as `run_browser`'s own doc
+/// comment: there is no X server in the unit tests to open a window against
+/// (CI's `x11-smoke` job drives it under Xvfb). Every pure decision this
+/// loop makes (intent classification/coalescing, pixel hit-test,
+/// scroll-repaint planning) already IS unit-tested, in `backend::x11` and
+/// this module's own [`scroll_blit`]; this function is thin glue over those
+/// plus [`load_x11_page`]/[`Session::load`]/[`Session::reflow`]/
+/// [`x11_full_redraw`]/[`x11_scroll_to`]/[`classify_x11_intent`]. A
+/// page-load/reload/navigate failure prints to stderr and keeps the
+/// previous frame on screen rather than panicking.
 ///
 /// Debug counters (`STELE_X11_STATS=1`): [`X11Stats`] is accumulated for the
 /// whole session and printed to stderr on quit. It's loop instrumentation
 /// only -- no dedicated unit test -- see the struct doc for what each field
 /// means and how it's counted.
 ///
-/// Returns whether the INITIAL `XConnection::connect()` succeeded --
-/// `false` only when that very first connect attempt fails (a stale/
-/// unreachable `$DISPLAY`), so a caller can fall back to another shell
+/// Returns whether the INITIAL `protolith::x11::Connection::open()`
+/// succeeded -- `false` only when that very first call fails (no reachable
+/// server, or a setup protolith cannot use, e.g. no TrueColor visual), so a caller can fall back to another shell
 /// instead of the connect failure being fatal by construction. Deliberately
 /// NOT what it sounds like for every other failure mode: once connected,
-/// every LATER setup failure (`CreateWindow`/`MapWindow`/`CreateGC`/...) is
-/// a genuine, unexpected error against a server we DID reach, so those keep
-/// their existing "print and exit the process" handling rather than
-/// returning `false` -- this return value only ever answers "did we manage
-/// to connect at all", not "did the whole session go well". See
-/// packet/x11-autodetect's two call sites in `main` for how the two
-/// outcomes (explicit `--x11` vs. auto-detect) are meant to react
-/// differently to a `false`.
+/// every LATER setup failure (window creation) is a genuine, unexpected
+/// error against a server we DID reach, so those keep their existing "print
+/// and exit the process" handling rather than returning `false` -- this
+/// return value only ever answers "did we manage to connect at all", not
+/// "did the whole session go well". See packet/x11-autodetect's two call
+/// sites in `main` for how the two outcomes (explicit `--x11` vs.
+/// auto-detect) are meant to react differently to a `false`.
 fn run_x11(source: &str) -> bool {
-    use stele::backend::x11::{self as xproto, XConnection};
+    use protolith::x11::{Connection, WindowOptions};
+    use stele::backend::x11 as xproto;
 
     // Debug-only counters, gated on STELE_X11_STATS so a normal run pays
     // nothing but the env lookup. See X11Stats's doc comment for the
@@ -1840,7 +1789,7 @@ fn run_x11(source: &str) -> bool {
 
     let mut history = browser::History::new(resolve_url(source));
 
-    let mut conn = match XConnection::connect() {
+    let mut conn = match Connection::open() {
         Ok(c) => c,
         // packet/x11-autodetect: this is the ONE failure a caller might
         // want to recover from (fall back to the tty shell, or report a
@@ -1849,52 +1798,18 @@ fn run_x11(source: &str) -> bool {
         Err(_) => return false,
     };
 
-    let depth = conn.setup.root_depth;
-    let Some(format) = conn.format_for_depth(depth) else {
-        eprintln!("stele: --x11: X server advertised no usable pixmap formats");
-        std::process::exit(1);
-    };
-    let bpp = format.bits_per_pixel as u32;
-    let scanline_pad = format.scanline_pad as u32;
-    eprintln!(
-        "stele: --x11: connected — root_depth={} root_visual=0x{:x} bpp={} scanline_pad={} max_request_len={}",
-        depth, conn.setup.root_visual, bpp, scanline_pad, conn.setup.maximum_request_length
-    );
-
     let mut width = DEFAULT_X11_WIDTH;
     let mut height = DEFAULT_X11_HEIGHT;
 
-    let window = match conn.create_window(width as u16, height as u16) {
+    // protolith maps the window, owns its back buffer, repaints exposures
+    // and takes keyboard focus once the window is viewable.
+    let window = match conn.create_window(WindowOptions::new(width, height).title("stele").class("stele", "Stele")) {
         Ok(w) => w,
         Err(e) => {
             eprintln!("stele: --x11: CreateWindow failed: {e}");
             std::process::exit(1);
         }
     };
-    if let Err(e) = conn.map_window(window) {
-        eprintln!("stele: --x11: MapWindow failed: {e}");
-        std::process::exit(1);
-    }
-    let gc = match conn.create_gc(window) {
-        Ok(g) => g,
-        Err(e) => {
-            eprintln!("stele: --x11: CreateGC failed: {e}");
-            std::process::exit(1);
-        }
-    };
-
-    // SetInputFocus is sent on the first Expose (window is only guaranteed
-    // viewable then), not here -- see run_x11's own doc comment for why a
-    // pre-loop call gets BadMatch on a real server.
-    let mut focus_set = false;
-
-    // Best-effort: a server that fails GetKeyboardMapping still gets a
-    // working (mouse-only) shell rather than a hard exit.
-    let (keysyms_per_keycode, keysyms) = conn.get_keyboard_mapping().unwrap_or_else(|e| {
-        eprintln!("stele: --x11: GetKeyboardMapping failed ({e}); keyboard input will be inert");
-        (0, Vec::new())
-    });
-    let min_keycode = conn.setup.min_keycode;
 
     // Chrome state (packet/browser-chrome T3): `history` above already owns
     // the current URL (the address bar's content); these three are the rest
@@ -1927,28 +1842,16 @@ fn run_x11(source: &str) -> bool {
         }
     };
 
-    // The server-side back buffer: window-depth, window-sized. Every paint
-    // lands here first; the window only ever receives a CopyArea from it
-    // (Expose) or the trailing "present" CopyArea after a PutImage into the
-    // pixmap (full redraw / scroll). See x11_full_redraw/x11_scroll_to.
-    let mut pixmap = match conn.create_pixmap(window, depth, width as u16, height as u16) {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("stele: --x11: CreatePixmap failed: {e}");
-            0
-        }
-    };
-
     throbber_frame = throbber_frame.wrapping_add(1);
-    conn.begin_frame();
-    x11_full_redraw(&mut conn, &state, pixmap, window, gc, depth, bpp, scanline_pad, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
-    let _ = conn.end_frame();
+    x11_full_redraw(&mut conn, window, &state, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
     stats.frames += 1;
     stats.put_image_bytes += width as u64 * height as u64 * 4;
 
     loop {
-        let batch = match conn.drain_events() {
-            Ok(b) => b,
+        // One blocking wait, then everything already queued.
+        let mut batch = Vec::new();
+        let first = match conn.wait_event() {
+            Ok(ev) => ev,
             Err(e) => {
                 eprintln!("stele: --x11: connection closed: {e}");
                 if x11_stats_enabled {
@@ -1957,6 +1860,20 @@ fn run_x11(source: &str) -> bool {
                 break;
             }
         };
+        batch.push(first);
+        let mut closed = false;
+        loop {
+            match conn.poll_event() {
+                Ok(Some(ev)) => batch.push(ev),
+                Ok(None) => break,
+                Err(e) => {
+                    // Act on what was read, then leave (below).
+                    eprintln!("stele: --x11: connection closed: {e}");
+                    closed = true;
+                    break;
+                }
+            }
+        }
         stats.batches += 1;
         stats.events += batch.len() as u64;
 
@@ -1965,7 +1882,7 @@ fn run_x11(source: &str) -> bool {
             // packet/chrome-address-edit: `address_edit.focused`, read fresh
             // every batch, is what makes `q`/`Escape`/arrows/`F5` route to
             // Edit ops instead of the global shortcuts while typing.
-            .filter_map(|ev| classify_x11_intent(ev, min_keycode, keysyms_per_keycode, &keysyms, height, address_edit.focused))
+            .filter_map(|ev| classify_x11_intent(ev, height, address_edit.focused))
             .collect();
 
         let mut quit = false;
@@ -1986,9 +1903,7 @@ fn run_x11(source: &str) -> bool {
                     if scroll_y != old {
                         stats.scrolls += 1;
                         throbber_frame = throbber_frame.wrapping_add(1);
-                        conn.begin_frame();
-                        x11_scroll_to(&mut conn, &state, pixmap, window, gc, depth, bpp, scanline_pad, width, height, old, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
-                        let _ = conn.end_frame();
+                        x11_scroll_to(&mut conn, window, &state, width, height, old, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
                         stats.frames += 1;
                         stats.put_image_bytes += width as u64 * height as u64 * 4;
                     }
@@ -2017,9 +1932,7 @@ fn run_x11(source: &str) -> bool {
                         // this one -- harmless, matches this function's
                         // existing "redraw after every state change" style.
                         throbber_frame = throbber_frame.wrapping_add(1);
-                        conn.begin_frame();
-                        x11_full_redraw(&mut conn, &state, pixmap, window, gc, depth, bpp, scanline_pad, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
-                        let _ = conn.end_frame();
+                        x11_full_redraw(&mut conn, window, &state, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
                         stats.frames += 1;
                         stats.put_image_bytes += width as u64 * height as u64 * 4;
                     }
@@ -2033,9 +1946,7 @@ fn run_x11(source: &str) -> bool {
                             status = format!("Loading {}...", history.current().as_str());
                             loading = true;
                             throbber_frame = throbber_frame.wrapping_add(1);
-                            conn.begin_frame();
-                            x11_full_redraw(&mut conn, &state, pixmap, window, gc, depth, bpp, scanline_pad, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
-                            let _ = conn.end_frame();
+                            x11_full_redraw(&mut conn, window, &state, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
                             stats.frames += 1;
                             stats.put_image_bytes += width as u64 * height as u64 * 4;
 
@@ -2053,9 +1964,7 @@ fn run_x11(source: &str) -> bool {
                             }
                             loading = false;
                             throbber_frame = throbber_frame.wrapping_add(1);
-                            conn.begin_frame();
-                            x11_full_redraw(&mut conn, &state, pixmap, window, gc, depth, bpp, scanline_pad, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
-                            let _ = conn.end_frame();
+                            x11_full_redraw(&mut conn, window, &state, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
                             stats.frames += 1;
                             stats.put_image_bytes += width as u64 * height as u64 * 4;
                         }
@@ -2068,9 +1977,7 @@ fn run_x11(source: &str) -> bool {
                             status = format!("Loading {}...", history.current().as_str());
                             loading = true;
                             throbber_frame = throbber_frame.wrapping_add(1);
-                            conn.begin_frame();
-                            x11_full_redraw(&mut conn, &state, pixmap, window, gc, depth, bpp, scanline_pad, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
-                            let _ = conn.end_frame();
+                            x11_full_redraw(&mut conn, window, &state, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
                             stats.frames += 1;
                             stats.put_image_bytes += width as u64 * height as u64 * 4;
 
@@ -2088,9 +1995,7 @@ fn run_x11(source: &str) -> bool {
                             }
                             loading = false;
                             throbber_frame = throbber_frame.wrapping_add(1);
-                            conn.begin_frame();
-                            x11_full_redraw(&mut conn, &state, pixmap, window, gc, depth, bpp, scanline_pad, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
-                            let _ = conn.end_frame();
+                            x11_full_redraw(&mut conn, window, &state, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
                             stats.frames += 1;
                             stats.put_image_bytes += width as u64 * height as u64 * 4;
                         }
@@ -2104,9 +2009,7 @@ fn run_x11(source: &str) -> bool {
                         status = format!("Loading {}...", history.current().as_str());
                         loading = true;
                         throbber_frame = throbber_frame.wrapping_add(1);
-                        conn.begin_frame();
-                        x11_full_redraw(&mut conn, &state, pixmap, window, gc, depth, bpp, scanline_pad, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
-                        let _ = conn.end_frame();
+                        x11_full_redraw(&mut conn, window, &state, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
                         stats.frames += 1;
                         stats.put_image_bytes += width as u64 * height as u64 * 4;
 
@@ -2124,9 +2027,7 @@ fn run_x11(source: &str) -> bool {
                         }
                         loading = false;
                         throbber_frame = throbber_frame.wrapping_add(1);
-                        conn.begin_frame();
-                        x11_full_redraw(&mut conn, &state, pixmap, window, gc, depth, bpp, scanline_pad, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
-                        let _ = conn.end_frame();
+                        x11_full_redraw(&mut conn, window, &state, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
                         stats.frames += 1;
                         stats.put_image_bytes += width as u64 * height as u64 * 4;
                     } else if x11_point_in_rect(lay.address, x, y) && !address_edit.focused {
@@ -2140,9 +2041,7 @@ fn run_x11(source: &str) -> bool {
                         // partial blit).
                         address_edit.focus(history.current().as_str());
                         throbber_frame = throbber_frame.wrapping_add(1);
-                        conn.begin_frame();
-                        x11_full_redraw(&mut conn, &state, pixmap, window, gc, depth, bpp, scanline_pad, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
-                        let _ = conn.end_frame();
+                        x11_full_redraw(&mut conn, window, &state, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
                         stats.frames += 1;
                         stats.put_image_bytes += width as u64 * height as u64 * 4;
                     } else if x11_point_in_rect(lay.attest, x, y) {
@@ -2157,9 +2056,7 @@ fn run_x11(source: &str) -> bool {
                         status = format!("Loading {}...", new_url.as_str());
                         loading = true;
                         throbber_frame = throbber_frame.wrapping_add(1);
-                        conn.begin_frame();
-                        x11_full_redraw(&mut conn, &state, pixmap, window, gc, depth, bpp, scanline_pad, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
-                        let _ = conn.end_frame();
+                        x11_full_redraw(&mut conn, window, &state, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
                         stats.frames += 1;
                         stats.put_image_bytes += width as u64 * height as u64 * 4;
 
@@ -2177,9 +2074,7 @@ fn run_x11(source: &str) -> bool {
                         }
                         loading = false;
                         throbber_frame = throbber_frame.wrapping_add(1);
-                        conn.begin_frame();
-                        x11_full_redraw(&mut conn, &state, pixmap, window, gc, depth, bpp, scanline_pad, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
-                        let _ = conn.end_frame();
+                        x11_full_redraw(&mut conn, window, &state, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
                         stats.frames += 1;
                         stats.put_image_bytes += width as u64 * height as u64 * 4;
                     } else if y >= chrome::TOP_H as i16 && (y as u32) < chrome::TOP_H + lay.viewport.h {
@@ -2196,9 +2091,7 @@ fn run_x11(source: &str) -> bool {
                             status = format!("Loading {}...", new_url.as_str());
                             loading = true;
                             throbber_frame = throbber_frame.wrapping_add(1);
-                            conn.begin_frame();
-                            x11_full_redraw(&mut conn, &state, pixmap, window, gc, depth, bpp, scanline_pad, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
-                            let _ = conn.end_frame();
+                            x11_full_redraw(&mut conn, window, &state, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
                             stats.frames += 1;
                             stats.put_image_bytes += width as u64 * height as u64 * 4;
 
@@ -2216,11 +2109,9 @@ fn run_x11(source: &str) -> bool {
                             }
                             loading = false;
                             // New content -- full repaint, same reasoning as
-                            // ConfigureNotify below.
+                            // a resize below.
                             throbber_frame = throbber_frame.wrapping_add(1);
-                            conn.begin_frame();
-                            x11_full_redraw(&mut conn, &state, pixmap, window, gc, depth, bpp, scanline_pad, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
-                            let _ = conn.end_frame();
+                            x11_full_redraw(&mut conn, window, &state, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
                             stats.frames += 1;
                             stats.put_image_bytes += width as u64 * height as u64 * 4;
                         }
@@ -2237,9 +2128,7 @@ fn run_x11(source: &str) -> bool {
                     status = format!("Loading {}...", history.current().as_str());
                     loading = true;
                     throbber_frame = throbber_frame.wrapping_add(1);
-                    conn.begin_frame();
-                    x11_full_redraw(&mut conn, &state, pixmap, window, gc, depth, bpp, scanline_pad, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
-                    let _ = conn.end_frame();
+                    x11_full_redraw(&mut conn, window, &state, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
                     stats.frames += 1;
                     stats.put_image_bytes += width as u64 * height as u64 * 4;
 
@@ -2257,9 +2146,7 @@ fn run_x11(source: &str) -> bool {
                     }
                     loading = false;
                     throbber_frame = throbber_frame.wrapping_add(1);
-                    conn.begin_frame();
-                    x11_full_redraw(&mut conn, &state, pixmap, window, gc, depth, bpp, scanline_pad, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
-                    let _ = conn.end_frame();
+                    x11_full_redraw(&mut conn, window, &state, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
                     stats.frames += 1;
                     stats.put_image_bytes += width as u64 * height as u64 * 4;
                 }
@@ -2298,9 +2185,7 @@ fn run_x11(source: &str) -> bool {
                                 status = format!("Loading {}...", new_url.as_str());
                                 loading = true;
                                 throbber_frame = throbber_frame.wrapping_add(1);
-                                conn.begin_frame();
-                                x11_full_redraw(&mut conn, &state, pixmap, window, gc, depth, bpp, scanline_pad, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
-                                let _ = conn.end_frame();
+                                x11_full_redraw(&mut conn, window, &state, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
                                 stats.frames += 1;
                                 stats.put_image_bytes += width as u64 * height as u64 * 4;
 
@@ -2318,9 +2203,7 @@ fn run_x11(source: &str) -> bool {
                                 }
                                 loading = false;
                                 throbber_frame = throbber_frame.wrapping_add(1);
-                                conn.begin_frame();
-                                x11_full_redraw(&mut conn, &state, pixmap, window, gc, depth, bpp, scanline_pad, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
-                                let _ = conn.end_frame();
+                                x11_full_redraw(&mut conn, window, &state, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
                                 stats.frames += 1;
                                 stats.put_image_bytes += width as u64 * height as u64 * 4;
                                 already_redrawn = true;
@@ -2336,30 +2219,18 @@ fn run_x11(source: &str) -> bool {
 
                     if !already_redrawn {
                         throbber_frame = throbber_frame.wrapping_add(1);
-                        conn.begin_frame();
-                        x11_full_redraw(&mut conn, &state, pixmap, window, gc, depth, bpp, scanline_pad, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
-                        let _ = conn.end_frame();
+                        x11_full_redraw(&mut conn, window, &state, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
                         stats.frames += 1;
                         stats.put_image_bytes += width as u64 * height as u64 * 4;
                     }
                 }
                 xproto::XIntent::Resize { w, h } => {
-                    // classify_x11_intent already screens out a 0x0
-                    // ConfigureNotify (a hostile/transient geometry) before
-                    // it ever becomes an XIntent -- nothing to re-check here.
+                    // classify_x11_intent already screens out a 0x0 Resized
+                    // (a hostile/transient geometry) before it ever becomes
+                    // an XIntent -- nothing to re-check here.
                     width = w as u32;
                     height = h as u32;
-                    // Create the new back buffer BEFORE freeing the old one: if the
-                    // create fails, keep the old (wrong-sized but VALID) pixmap so the
-                    // window keeps presenting and a later resize retries — freeing
-                    // first would leave `pixmap` permanently unusable.
-                    match conn.create_pixmap(window, depth, width as u16, height as u16) {
-                        Ok(new_pixmap) => {
-                            let _ = conn.free_pixmap(pixmap);
-                            pixmap = new_pixmap;
-                        }
-                        Err(e) => eprintln!("stele: --x11: recreate pixmap failed, keeping old buffer: {e}"),
-                    }
+                    // protolith resizes the window's back buffer itself.
                     match session.reflow(width) {
                         Ok(s) => {
                             state = s;
@@ -2373,36 +2244,16 @@ fn run_x11(source: &str) -> bool {
                     // Content (and the window geometry itself) changed --
                     // nothing on screen is safe to retain via CopyArea.
                     throbber_frame = throbber_frame.wrapping_add(1);
-                    conn.begin_frame();
-                    x11_full_redraw(&mut conn, &state, pixmap, window, gc, depth, bpp, scanline_pad, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
-                    let _ = conn.end_frame();
+                    x11_full_redraw(&mut conn, window, &state, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
                     stats.frames += 1;
                     stats.put_image_bytes += width as u64 * height as u64 * 4;
                 }
-                xproto::XIntent::Expose { x, y, w, h } => {
-                    if !focus_set {
-                        // Window is guaranteed viewable now (Expose only
-                        // fires for a viewable window) -- see run_x11's doc
-                        // comment for why this can't happen right after
-                        // MapWindow.
-                        if let Err(e) = conn.set_input_focus(window) {
-                            eprintln!("stele: --x11: SetInputFocus failed: {e}");
-                        }
-                        focus_set = true;
-                    }
-                    // Present the damaged region straight from the back
-                    // buffer -- zero image bytes on the wire.
-                    conn.begin_frame();
-                    if let Err(e) = conn.copy_area(pixmap, window, gc, x as i16, y as i16, x as i16, y as i16, w, h) {
-                        eprintln!("stele: --x11: Expose CopyArea failed: {e}");
-                    }
-                    let _ = conn.end_frame();
-                    stats.frames += 1;
-                    stats.copy_areas += 1;
-                }
+                // classify_x11_intent never produces Expose: protolith repaints
+                // exposed areas from its own back buffer.
+                xproto::XIntent::Expose { .. } => {}
             }
         }
-        if quit {
+        if quit || closed {
             if x11_stats_enabled {
                 print_x11_stats(&stats);
             }
@@ -2427,110 +2278,104 @@ fn print_x11_stats(stats: &X11Stats) {
     );
 }
 
-/// Classify one raw [`xproto::XEvent`] into an [`xproto::XIntent`] for
-/// [`xproto::coalesce`] to fold, using the keyboard map fetched once in
-/// `run_x11` (`min_keycode`/`keysyms_per_keycode`/`keysyms`), the CURRENT
-/// window `height` (needed for `PageUp`/`PageDown`'s scroll delta), and
+/// Classify one protolith [`protolith::x11::Event`] into an
+/// [`xproto::XIntent`] for [`xproto::coalesce`] to fold, using the CURRENT
+/// window `height` (needed for `PageUp`/`PageDown`'s scroll delta) and
 /// `address_focused` (`packet/chrome-address-edit`, `run_x11`'s own
-/// `AddressEdit.focused`, read fresh per batch — see `run_x11`'s call
-/// site). `None` for events that carry no actionable intent (an unmapped
-/// keycode, an unrecognized key, a non-wheel/non-button-1 click,
-/// `XEvent::Other`) -- same "silently ignore" behavior the old
+/// `AddressEdit.focused`, read fresh per batch -- see `run_x11`'s call
+/// site). `None` for events that carry no actionable intent (a key release,
+/// an unrecognized key, a non-left-button or released click, pointer motion
+/// and every other event) -- same "silently ignore" behavior the old
 /// one-event-at-a-time loop had.
 ///
-/// `address_focused == false`: BYTE-IDENTICAL to this function's behavior
-/// before this packet, except one deliberate, flagged side effect —
-/// `state`'s Shift bit (`ShiftMask`, bit 0) is now actually read (it used to
-/// be parsed off the wire and discarded) to select `keysym_for_keycode`'s
-/// column, so **Shift+`q` no longer quits**: column 1 for `q`'s keycode is
-/// `Q` (keysym `0x51`), which doesn't match the `Quit` arm's `X11Key::
-/// Char('q')` pattern. Holding Shift had zero effect before this packet, so
-/// this is a minor correctness fix (Shift now does something), not a
-/// preserved-behavior regression — see the design doc §2/Risks.
+/// Classification reads only the event's decoded `key`, its `modifiers`
+/// and `pressed`: protolith has already applied the keyboard layout and
+/// Shift/Caps Lock, so Shift+`q` arrives as `Key::Character('Q')` (which
+/// does not quit) and the raw keysym/keycode are never consulted.
 ///
-/// `address_focused == true`: the SAME `KeyPress` arm routes to
-/// `XIntent::Edit(EditIntent)` instead — typing `q` inserts a `q` rather
-/// than quitting (the collision this whole packet exists to fix), `Escape`
-/// cancels the edit instead of quitting, `Enter` commits, and the global
-/// scroll/reload/quit shortcuts (`Up`/`Down`/`PageUp`/`PageDown`/`F5`/`q`/
-/// `Escape`) are all swallowed (`None`) rather than leaking through --
-/// typing in the address bar must never scroll the document or reload it
-/// out from under the edit. `Tab` maps to `None` in both states (no
-/// multi-field focus cycling exists yet, design doc §3).
+/// `address_focused == false`: `q`/`Escape` quit, `Up`/`Down` scroll a line,
+/// `PageUp`/`PageDown` a window height, `F5` reloads, the mouse wheel
+/// scrolls `X11_LINE_SCROLL` per notch.  A horizontal-only wheel (`dy == 0`) is `None`.
 ///
-/// `packet/chrome-ux-fixes`: the mouse-wheel `ButtonPress` arms (buttons
-/// 4/5) are now ALSO gated on `!address_focused` — a wheel spin while the
-/// address bar is focused must not scroll the document out from under the
-/// edit, matching how the keyboard `Up`/`Down`/`PageUp`/`PageDown` arms
-/// already behave while focused.
+/// `address_focused == true`: the same key events route to
+/// `XIntent::Edit(EditIntent)` instead -- typing `q` inserts a `q` rather
+/// than quitting (the collision `packet/chrome-address-edit` exists to
+/// fix), `Escape` cancels the edit instead of quitting, `Enter` commits, and
+/// the global scroll/reload/quit shortcuts (`Up`/`Down`/`PageUp`/`PageDown`/
+/// `F5`/`q`/`Escape`) are all swallowed (`None`) rather than leaking through
+/// -- typing in the address bar must never scroll the document or reload it
+/// out from under the edit. `Tab` maps to `None` in both states. A wheel
+/// spin while focused is likewise `None` (`packet/chrome-ux-fixes`).
 ///
-/// `packet/chrome-ux-fixes`: `Ctrl+Q` (`ControlMask`, bit 2 of the
-/// KeyButMask `state`, mask `0x0004`) maps to `XIntent::Quit`
-/// UNCONDITIONALLY — checked before the `address_focused` branch, so it
+/// `packet/chrome-ux-fixes`: `Ctrl+Q` maps to `XIntent::Quit`
+/// UNCONDITIONALLY -- checked before the `address_focused` branch, so it
 /// works whether or not the address bar is focused. A modifier chord is
 /// never meant as text input, unlike bare `q` (which only quits while
-/// unfocused, per the collision fix above).
-fn classify_x11_intent(ev: &stele::backend::x11::XEvent, min_keycode: u8, keysyms_per_keycode: u8, keysyms: &[u32], height: u32, address_focused: bool) -> Option<stele::backend::x11::XIntent> {
-    use stele::backend::x11::{self as xproto, EditIntent, XEvent, XIntent, X11Key};
+/// unfocused, per the collision fix above). The window's close request
+/// (`CloseRequested`) also quits.
+fn classify_x11_intent(ev: &protolith::x11::Event, height: u32, address_focused: bool) -> Option<stele::backend::x11::XIntent> {
+    use protolith::x11::{Event, Key, MouseButton};
+    use stele::backend::x11::{EditIntent, XIntent};
     match ev {
-        XEvent::ButtonPress { button: 4, .. } if !address_focused => Some(XIntent::ScrollBy(-(X11_LINE_SCROLL as i32))),
-        XEvent::ButtonPress { button: 5, .. } if !address_focused => Some(XIntent::ScrollBy(X11_LINE_SCROLL as i32)),
-        XEvent::ButtonPress { button: 4, .. } | XEvent::ButtonPress { button: 5, .. } => None,
-        XEvent::ButtonPress { button: 1, x, y } => Some(XIntent::Click { x: *x, y: *y }),
-        XEvent::ButtonPress { .. } => None,
-        XEvent::Expose { x, y, w, h, .. } => Some(XIntent::Expose { x: *x, y: *y, w: *w, h: *h }),
-        XEvent::ConfigureNotify { width, height: eh } => {
+        Event::Scroll { dy, .. } if !address_focused && *dy != 0 => Some(XIntent::ScrollBy(dy.saturating_mul(X11_LINE_SCROLL as i32))),
+        Event::Scroll { .. } => None, // focused, or horizontal-only (dy == 0)
+        Event::Button { button: MouseButton::Left, pressed: true, x, y, .. } => {
+            Some(XIntent::Click { x: (*x).clamp(i16::MIN as i32, i16::MAX as i32) as i16, y: (*y).clamp(i16::MIN as i32, i16::MAX as i32) as i16 })
+        }
+        Event::Button { .. } => None,
+        Event::Resized { width, height: eh, .. } => {
             if *width == 0 || *eh == 0 {
                 None
             } else {
-                Some(XIntent::Resize { w: *width, h: *eh })
+                Some(XIntent::Resize { w: (*width).min(u16::MAX as u32) as u16, h: (*eh).min(u16::MAX as u32) as u16 })
             }
         }
-        XEvent::KeyPress { keycode, state } => {
-            // ShiftMask (bit 0 of the KeyButMask `state`) selects column 1
-            // -- the one real behavior change from reading `state` at all
-            // (see this function's own doc comment above).
-            let column = if state & 0x0001 != 0 { 1 } else { 0 };
-            let sym = xproto::keysym_for_keycode(*keycode, min_keycode, keysyms_per_keycode, keysyms, column)?;
-            let key = xproto::keysym_to_key(sym)?;
-
+        Event::CloseRequested { .. } => Some(XIntent::Quit),
+        Event::Key { key, modifiers, pressed: true, .. } => {
             // Ctrl+Q: a modifier quit that works regardless of address-bar
             // focus (see doc comment above) -- checked before the
             // `address_focused` split so it can never be swallowed/routed
             // to `Edit(Insert('q'))` like a bare `q` is while focused.
-            const CONTROL_MASK: u16 = 0x0004;
-            if state & CONTROL_MASK != 0 && key == X11Key::Char('q') {
+            // Caps Lock is ignored (as before R07): protolith delivers `Q`
+            // with Caps Lock on, which still counts as `q`; Shift+q does not.
+            let is_q = match key {
+                Key::Character('q') => true,
+                Key::Character('Q') => modifiers.caps_lock && !modifiers.shift,
+                _ => false,
+            };
+            if modifiers.ctrl && is_q {
                 return Some(XIntent::Quit);
             }
 
             if address_focused {
                 return match key {
-                    X11Key::Char(c) => Some(XIntent::Edit(EditIntent::Insert(c))),
-                    X11Key::Backspace => Some(XIntent::Edit(EditIntent::Backspace)),
-                    X11Key::Delete => Some(XIntent::Edit(EditIntent::Delete)),
-                    X11Key::Left => Some(XIntent::Edit(EditIntent::Left)),
-                    X11Key::Right => Some(XIntent::Edit(EditIntent::Right)),
-                    X11Key::Home => Some(XIntent::Edit(EditIntent::Home)),
-                    X11Key::End => Some(XIntent::Edit(EditIntent::End)),
-                    X11Key::Enter => Some(XIntent::Edit(EditIntent::Commit)),
-                    X11Key::Escape => Some(XIntent::Edit(EditIntent::Cancel)),
-                    // Global shortcuts (scroll/reload) and Tab are all
-                    // swallowed while typing -- see doc comment above.
-                    X11Key::Up | X11Key::Down | X11Key::PageUp | X11Key::PageDown | X11Key::F5 | X11Key::Tab => None,
+                    Key::Character(c) => Some(XIntent::Edit(EditIntent::Insert(*c))),
+                    Key::Backspace => Some(XIntent::Edit(EditIntent::Backspace)),
+                    Key::Delete => Some(XIntent::Edit(EditIntent::Delete)),
+                    Key::Left => Some(XIntent::Edit(EditIntent::Left)),
+                    Key::Right => Some(XIntent::Edit(EditIntent::Right)),
+                    Key::Home => Some(XIntent::Edit(EditIntent::Home)),
+                    Key::End => Some(XIntent::Edit(EditIntent::End)),
+                    Key::Enter => Some(XIntent::Edit(EditIntent::Commit)),
+                    Key::Escape => Some(XIntent::Edit(EditIntent::Cancel)),
+                    // Global shortcuts (scroll/reload), Tab and every other
+                    // key are swallowed while typing -- see doc comment above.
+                    _ => None,
                 };
             }
 
             match key {
-                X11Key::Escape | X11Key::Char('q') => Some(XIntent::Quit),
-                X11Key::Up => Some(XIntent::ScrollBy(-(X11_LINE_SCROLL as i32))),
-                X11Key::Down => Some(XIntent::ScrollBy(X11_LINE_SCROLL as i32)),
-                X11Key::PageUp => Some(XIntent::ScrollBy(-(height as i32))),
-                X11Key::PageDown => Some(XIntent::ScrollBy(height as i32)),
-                X11Key::F5 => Some(XIntent::Reload),
+                Key::Escape => Some(XIntent::Quit),
+                _ if is_q => Some(XIntent::Quit),
+                Key::Up => Some(XIntent::ScrollBy(-(X11_LINE_SCROLL as i32))),
+                Key::Down => Some(XIntent::ScrollBy(X11_LINE_SCROLL as i32)),
+                Key::PageUp => Some(XIntent::ScrollBy(-(height as i32))),
+                Key::PageDown => Some(XIntent::ScrollBy(height as i32)),
+                Key::F(5) => Some(XIntent::Reload),
                 _ => None,
             }
         }
-        XEvent::Other => None,
+        _ => None,
     }
 }
 
@@ -3559,94 +3404,63 @@ mod tests {
     // shifted, matching the real GetKeyboardMapping layout Task 2's
     // `keysym_for_keycode` indexes into.
 
-    /// keycode -> (column 0 keysym, column 1 keysym), row-ordered starting
-    /// at `min_keycode = 8`.
-    fn classify_intent_keymap() -> (u8, u8, Vec<u32>) {
-        let min_keycode = 8u8;
-        let keysyms_per_keycode = 2u8;
-        let rows: Vec<(u32, u32)> = vec![
-            (0x71, 0x51),     // 8: 'q' / 'Q'
-            (0xff1b, 0xff1b), // 9: Escape
-            (0xff52, 0xff52), // 10: Up
-            (0xff54, 0xff54), // 11: Down
-            (0xff55, 0xff55), // 12: PageUp
-            (0xff56, 0xff56), // 13: PageDown
-            (0xffc2, 0xffc2), // 14: F5
-            (0xff0d, 0xff0d), // 15: Enter
-            (0xff08, 0xff08), // 16: Backspace
-            (0xffff, 0xffff), // 17: Delete
-            (0xff51, 0xff51), // 18: Left
-            (0xff53, 0xff53), // 19: Right
-            (0xff50, 0xff50), // 20: Home
-            (0xff57, 0xff57), // 21: End
-            (0xff09, 0xff09), // 22: Tab
-        ];
-        let mut keysyms = Vec::with_capacity(rows.len() * 2);
-        for (a, b) in rows {
-            keysyms.push(a);
-            keysyms.push(b);
-        }
-        (min_keycode, keysyms_per_keycode, keysyms)
-    }
+    use protolith::x11::{Event, Key, Modifiers, MouseButton, WindowId};
 
-    fn key_press(keycode: u8, shift: bool) -> stele::backend::x11::XEvent {
-        stele::backend::x11::XEvent::KeyPress { keycode, state: if shift { 0x0001 } else { 0x0000 } }
+    fn key_press(key: Key, shift: bool) -> Event {
+        let modifiers = Modifiers { shift, ..Modifiers::default() };
+        Event::Key { window: WindowId::from_xid(1), key, keysym: 0, keycode: 0, pressed: true, repeat: false, modifiers }
     }
 
     #[test]
     fn classify_x11_intent_unfocused_matches_pre_packet_behavior_exactly() {
         use stele::backend::x11::XIntent;
-        let (min_kc, per_kc, keysyms) = classify_intent_keymap();
         let height = 600u32;
-        let cl = |kc: u8| classify_x11_intent(&key_press(kc, false), min_kc, per_kc, &keysyms, height, false);
+        let cl = |k: Key| classify_x11_intent(&key_press(k, false), height, false);
 
-        assert_eq!(cl(8), Some(XIntent::Quit), "'q'");
-        assert_eq!(cl(9), Some(XIntent::Quit), "Escape");
-        assert_eq!(cl(10), Some(XIntent::ScrollBy(-(X11_LINE_SCROLL as i32))), "Up");
-        assert_eq!(cl(11), Some(XIntent::ScrollBy(X11_LINE_SCROLL as i32)), "Down");
-        assert_eq!(cl(12), Some(XIntent::ScrollBy(-(height as i32))), "PageUp");
-        assert_eq!(cl(13), Some(XIntent::ScrollBy(height as i32)), "PageDown");
-        assert_eq!(cl(14), Some(XIntent::Reload), "F5");
-        assert_eq!(cl(200), None, "unmapped keycode");
+        assert_eq!(cl(Key::Character('q')), Some(XIntent::Quit), "'q'");
+        assert_eq!(cl(Key::Escape), Some(XIntent::Quit), "Escape");
+        assert_eq!(cl(Key::Up), Some(XIntent::ScrollBy(-(X11_LINE_SCROLL as i32))), "Up");
+        assert_eq!(cl(Key::Down), Some(XIntent::ScrollBy(X11_LINE_SCROLL as i32)), "Down");
+        assert_eq!(cl(Key::PageUp), Some(XIntent::ScrollBy(-(height as i32))), "PageUp");
+        assert_eq!(cl(Key::PageDown), Some(XIntent::ScrollBy(height as i32)), "PageDown");
+        assert_eq!(cl(Key::F(5)), Some(XIntent::Reload), "F5");
+        assert_eq!(cl(Key::Insert), None, "a key with no binding");
     }
 
     #[test]
     fn classify_x11_intent_focused_routes_to_edit_and_q_no_longer_quits() {
         use stele::backend::x11::{EditIntent, XIntent};
-        let (min_kc, per_kc, keysyms) = classify_intent_keymap();
         let height = 600u32;
-        let cl = |kc: u8| classify_x11_intent(&key_press(kc, false), min_kc, per_kc, &keysyms, height, true);
+        let cl = |k: Key| classify_x11_intent(&key_press(k, false), height, true);
 
         // The collision fix -- the single most important assertion in this
         // task (design doc Goal #3): 'q' while focused types, never quits.
-        assert_eq!(cl(8), Some(XIntent::Edit(EditIntent::Insert('q'))), "'q' must insert, not quit, while focused");
-        assert_eq!(cl(9), Some(XIntent::Edit(EditIntent::Cancel)), "Escape cancels, doesn't quit");
-        assert_eq!(cl(15), Some(XIntent::Edit(EditIntent::Commit)), "Enter commits");
-        assert_eq!(cl(16), Some(XIntent::Edit(EditIntent::Backspace)));
-        assert_eq!(cl(17), Some(XIntent::Edit(EditIntent::Delete)));
-        assert_eq!(cl(18), Some(XIntent::Edit(EditIntent::Left)));
-        assert_eq!(cl(19), Some(XIntent::Edit(EditIntent::Right)));
-        assert_eq!(cl(20), Some(XIntent::Edit(EditIntent::Home)));
-        assert_eq!(cl(21), Some(XIntent::Edit(EditIntent::End)));
+        assert_eq!(cl(Key::Character('q')), Some(XIntent::Edit(EditIntent::Insert('q'))), "'q' must insert, not quit, while focused");
+        assert_eq!(cl(Key::Escape), Some(XIntent::Edit(EditIntent::Cancel)), "Escape cancels, doesn't quit");
+        assert_eq!(cl(Key::Enter), Some(XIntent::Edit(EditIntent::Commit)), "Enter commits");
+        assert_eq!(cl(Key::Backspace), Some(XIntent::Edit(EditIntent::Backspace)));
+        assert_eq!(cl(Key::Delete), Some(XIntent::Edit(EditIntent::Delete)));
+        assert_eq!(cl(Key::Left), Some(XIntent::Edit(EditIntent::Left)));
+        assert_eq!(cl(Key::Right), Some(XIntent::Edit(EditIntent::Right)));
+        assert_eq!(cl(Key::Home), Some(XIntent::Edit(EditIntent::Home)));
+        assert_eq!(cl(Key::End), Some(XIntent::Edit(EditIntent::End)));
 
         // Global shortcuts and Tab are swallowed while typing.
-        assert_eq!(cl(14), None, "F5 must not reload while typing");
-        assert_eq!(cl(10), None, "Up must not scroll while typing");
-        assert_eq!(cl(11), None, "Down must not scroll while typing");
-        assert_eq!(cl(12), None, "PageUp must not scroll while typing");
-        assert_eq!(cl(13), None, "PageDown must not scroll while typing");
-        assert_eq!(cl(22), None, "Tab is a flagged no-op in both states");
+        assert_eq!(cl(Key::F(5)), None, "F5 must not reload while typing");
+        assert_eq!(cl(Key::Up), None, "Up must not scroll while typing");
+        assert_eq!(cl(Key::Down), None, "Down must not scroll while typing");
+        assert_eq!(cl(Key::PageUp), None, "PageUp must not scroll while typing");
+        assert_eq!(cl(Key::PageDown), None, "PageDown must not scroll while typing");
+        assert_eq!(cl(Key::Tab), None, "Tab is a flagged no-op in both states");
     }
 
     #[test]
     fn classify_x11_intent_shift_column_reaches_through_to_edit_insert() {
-        // Proves Task 2's `column` plumbing reaches all the way through this
-        // function, not just unit-tested in isolation at the x11.rs level:
-        // Shift+'q' (state bit 0 set) must look up column 1 ('Q', keysym
-        // 0x51) and, while focused, insert the SHIFTED char.
+        // Shift+'q': protolith delivers the shifted key already decoded
+        // (Key::Character('Q') with modifiers.shift), and while focused the
+        // SHIFTED char must be inserted.
         use stele::backend::x11::{EditIntent, XIntent};
-        let (min_kc, per_kc, keysyms) = classify_intent_keymap();
-        let out = classify_x11_intent(&key_press(8, true), min_kc, per_kc, &keysyms, 600, true);
+        let out = classify_x11_intent(&key_press(Key::Character('Q'), true), 600, true);
         assert_eq!(out, Some(XIntent::Edit(EditIntent::Insert('Q'))));
     }
 
@@ -3656,23 +3470,54 @@ mod tests {
     /// by `classify_x11_intent_focused_routes_to_edit_and_q_no_longer_quits`.
     #[test]
     fn classify_x11_intent_wheel_scroll_is_gated_on_address_focus() {
-        use stele::backend::x11::{XEvent, XIntent};
-        let (min_kc, per_kc, keysyms) = classify_intent_keymap();
-        let up = XEvent::ButtonPress { button: 4, x: 0, y: 0 };
-        let down = XEvent::ButtonPress { button: 5, x: 0, y: 0 };
+        use stele::backend::x11::XIntent;
+        let wheel = |dy: i32| Event::Scroll { window: WindowId::from_xid(1), dx: 0, dy, x: 0, y: 0, modifiers: Modifiers::default() };
+        let up = wheel(-1);
+        let down = wheel(1);
 
         assert_eq!(
-            classify_x11_intent(&up, min_kc, per_kc, &keysyms, 600, false),
+            classify_x11_intent(&up, 600, false),
             Some(XIntent::ScrollBy(-(X11_LINE_SCROLL as i32))),
             "wheel-up scrolls when unfocused"
         );
         assert_eq!(
-            classify_x11_intent(&down, min_kc, per_kc, &keysyms, 600, false),
+            classify_x11_intent(&down, 600, false),
             Some(XIntent::ScrollBy(X11_LINE_SCROLL as i32)),
             "wheel-down scrolls when unfocused"
         );
-        assert_eq!(classify_x11_intent(&up, min_kc, per_kc, &keysyms, 600, true), None, "wheel-up must not scroll while the address bar is focused");
-        assert_eq!(classify_x11_intent(&down, min_kc, per_kc, &keysyms, 600, true), None, "wheel-down must not scroll while the address bar is focused");
+        assert_eq!(classify_x11_intent(&up, 600, true), None, "wheel-up must not scroll while the address bar is focused");
+        assert_eq!(classify_x11_intent(&down, 600, true), None, "wheel-down must not scroll while the address bar is focused");
+    }
+
+    /// R07: protolith applies Caps Lock when it decodes a key, so with Caps
+    /// Lock on `q` arrives as `Character('Q')` with `caps_lock` set. Before
+    /// R07 Stele ignored Caps Lock: plain `q` and Ctrl+Q both quit.
+    #[test]
+    fn classify_x11_intent_caps_lock_does_not_stop_q_from_quitting() {
+        use stele::backend::x11::XIntent;
+        let caps_q = |ctrl: bool, shift: bool, caps_lock: bool| Event::Key {
+            window: WindowId::from_xid(1),
+            key: Key::Character('Q'),
+            keysym: 0x51,
+            keycode: 24,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers { ctrl, shift, caps_lock, ..Modifiers::default() },
+        };
+
+        assert_eq!(classify_x11_intent(&caps_q(false, false, true), 600, false), Some(XIntent::Quit), "Caps Lock + q unfocused still quits");
+        assert_eq!(classify_x11_intent(&caps_q(true, false, true), 600, false), Some(XIntent::Quit), "Ctrl+Q with Caps Lock quits unfocused");
+        assert_eq!(classify_x11_intent(&caps_q(true, false, true), 600, true), Some(XIntent::Quit), "Ctrl+Q with Caps Lock quits focused");
+        assert_eq!(classify_x11_intent(&caps_q(false, true, false), 600, false), None, "Shift+q (no Caps Lock) unfocused never quit");
+    }
+
+    /// R07: only vertical wheel notches scroll; a horizontal one is ignored.
+    #[test]
+    fn classify_x11_intent_horizontal_wheel_is_none() {
+        for dx in [1, -1] {
+            let ev = Event::Scroll { window: WindowId::from_xid(1), dx, dy: 0, x: 0, y: 0, modifiers: Modifiers::default() };
+            assert_eq!(classify_x11_intent(&ev, 600, false), None, "horizontal wheel dx={dx} must not scroll");
+        }
     }
 
     /// `packet/chrome-ux-fixes`: Ctrl+Q quits regardless of address-bar
@@ -3681,21 +3526,68 @@ mod tests {
     /// tests above this one).
     #[test]
     fn classify_x11_intent_ctrl_q_quits_focused_or_unfocused() {
-        use stele::backend::x11::{EditIntent, XEvent, XIntent};
-        let (min_kc, per_kc, keysyms) = classify_intent_keymap();
-        let ctrl_q = XEvent::KeyPress { keycode: 8, state: 0x0004 };
+        use stele::backend::x11::{EditIntent, XIntent};
+        let ctrl_q = Event::Key {
+            window: WindowId::from_xid(1),
+            key: Key::Character('q'),
+            keysym: 0x71,
+            keycode: 24,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers { ctrl: true, ..Modifiers::default() },
+        };
 
-        assert_eq!(classify_x11_intent(&ctrl_q, min_kc, per_kc, &keysyms, 600, false), Some(XIntent::Quit), "Ctrl+Q quits while unfocused");
-        assert_eq!(classify_x11_intent(&ctrl_q, min_kc, per_kc, &keysyms, 600, true), Some(XIntent::Quit), "Ctrl+Q quits while focused too -- a chord is never text input");
+        assert_eq!(classify_x11_intent(&ctrl_q, 600, false), Some(XIntent::Quit), "Ctrl+Q quits while unfocused");
+        assert_eq!(classify_x11_intent(&ctrl_q, 600, true), Some(XIntent::Quit), "Ctrl+Q quits while focused too -- a chord is never text input");
 
         // Unchanged plain-`q` behavior, pinned again here for contrast with
         // the Ctrl+Q assertions right above.
-        assert_eq!(classify_x11_intent(&key_press(8, false), min_kc, per_kc, &keysyms, 600, false), Some(XIntent::Quit), "plain 'q' unfocused still quits");
+        assert_eq!(classify_x11_intent(&key_press(Key::Character('q'), false), 600, false), Some(XIntent::Quit), "plain 'q' unfocused still quits");
         assert_eq!(
-            classify_x11_intent(&key_press(8, false), min_kc, per_kc, &keysyms, 600, true),
+            classify_x11_intent(&key_press(Key::Character('q'), false), 600, true),
             Some(XIntent::Edit(EditIntent::Insert('q'))),
             "plain 'q' focused still inserts, unchanged"
         );
+    }
+
+    #[test]
+    fn classify_x11_intent_key_release_is_none() {
+        let modifiers = Modifiers::default();
+        let rel = |k: Key| Event::Key { window: WindowId::from_xid(1), key: k, keysym: 0, keycode: 0, pressed: false, repeat: false, modifiers };
+        for focused in [false, true] {
+            assert_eq!(classify_x11_intent(&rel(Key::Character('q')), 600, focused), None, "release of q, focused={focused}");
+            assert_eq!(classify_x11_intent(&rel(Key::Escape), 600, focused), None, "release of Escape, focused={focused}");
+        }
+    }
+
+    #[test]
+    fn classify_x11_intent_left_click_carries_the_position() {
+        use stele::backend::x11::XIntent;
+        let click = |button: MouseButton, pressed: bool| Event::Button {
+            window: WindowId::from_xid(1),
+            button,
+            pressed,
+            x: 12,
+            y: 34,
+            root_x: 112,
+            root_y: 134,
+            modifiers: Modifiers::default(),
+            time: 0,
+        };
+        assert_eq!(classify_x11_intent(&click(MouseButton::Left, true), 600, false), Some(XIntent::Click { x: 12, y: 34 }));
+        assert_eq!(classify_x11_intent(&click(MouseButton::Left, false), 600, false), None, "a button release is not a click");
+        assert_eq!(classify_x11_intent(&click(MouseButton::Right, true), 600, false), None, "only the left button clicks");
+    }
+
+    #[test]
+    fn classify_x11_intent_resize_and_close() {
+        use stele::backend::x11::XIntent;
+        let w = WindowId::from_xid(1);
+        assert_eq!(classify_x11_intent(&Event::Resized { window: w, width: 800, height: 600 }, 600, false), Some(XIntent::Resize { w: 800, h: 600 }));
+        assert_eq!(classify_x11_intent(&Event::Resized { window: w, width: 0, height: 600 }, 600, false), None, "zero width");
+        assert_eq!(classify_x11_intent(&Event::Resized { window: w, width: 800, height: 0 }, 600, false), None, "zero height");
+        assert_eq!(classify_x11_intent(&Event::CloseRequested { window: w }, 600, false), Some(XIntent::Quit));
+        assert_eq!(classify_x11_intent(&Event::CloseRequested { window: w }, 600, true), Some(XIntent::Quit));
     }
 
     // ------------------------------------------------------- x11_edit_arg

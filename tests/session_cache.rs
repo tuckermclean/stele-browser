@@ -300,3 +300,189 @@ fn h06_ac1_frameset_load_fails_after_requesting_only_the_document() {
     }
     assert_eq!(server.total(), 1, "H06-AC-1: a frameset load requested only the document");
 }
+
+// ---------------------------------------------------------------------------
+// R07 pins: B01-AC-8 (release profile) and the parts of H05-AC-20 the node's
+// change can break (`--x11` connect failure, auto-detect fallback line).
+
+#[test]
+fn r07_b01_ac8_release_profile_is_size_first_and_aborts() {
+    let toml = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")).expect("read Cargo.toml");
+    let mut in_table = false;
+    let mut got: Vec<(String, String)> = Vec::new();
+    for line in toml.lines() {
+        let l = line.trim();
+        if l.starts_with('[') {
+            in_table = l == "[profile.release]";
+            continue;
+        }
+        if in_table && !l.is_empty() && !l.starts_with('#') {
+            if let Some((k, v)) = l.split_once('=') {
+                got.push((k.trim().to_string(), v.trim().to_string()));
+            }
+        }
+    }
+    let want = [
+        ("opt-level", "\"z\""),
+        ("lto", "\"fat\""),
+        ("codegen-units", "1"),
+        ("panic", "\"abort\""),
+        ("strip", "true"),
+    ];
+    for (k, v) in want {
+        let found: Vec<&str> = got.iter().filter(|(gk, _)| gk == k).map(|(_, gv)| gv.as_str()).collect();
+        assert_eq!(found, vec![v], "B01-AC-8: [profile.release] {k} must be {v}");
+    }
+    assert_eq!(got.len(), want.len(), "B01-AC-8: [profile.release] holds exactly these keys: {got:?}");
+}
+
+/// Runs stele with a controlled environment and an unreachable display;
+/// returns (exit code, stderr). Killed after a timeout so it cannot hang.
+fn r07_run_unreachable_display(args: &[&str]) -> (Option<i32>, String) {
+    use std::io::Read;
+    use std::process::Stdio;
+    let scratch = std::env::temp_dir().join(format!("R07-x11-{}-{}", std::process::id(), args.len()));
+    std::fs::create_dir_all(&scratch).expect("scratch");
+    let page = scratch.join("page.html");
+    std::fs::write(&page, "<!DOCTYPE html><html><body><p>R07</p></body></html>").expect("page");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_stele"));
+    cmd.args(args)
+        .arg(&page)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", &scratch)
+        .env("DISPLAY", ":977")
+        .env("XAUTHORITY", scratch.join("no-such-xauthority"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().expect("spawn stele");
+    let mut err = child.stderr.take().expect("stderr");
+    let reader = std::thread::spawn(move || {
+        let mut s = String::new();
+        let mut buf = Vec::new();
+        let _ = err.read_to_end(&mut buf);
+        s.push_str(&String::from_utf8_lossy(&buf));
+        s
+    });
+    let start = std::time::Instant::now();
+    let code = loop {
+        if let Some(st) = child.try_wait().expect("wait") {
+            break st.code();
+        }
+        if start.elapsed() > std::time::Duration::from_secs(20) {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    let stderr = reader.join().expect("reader");
+    let _ = std::fs::remove_dir_all(&scratch);
+    (code, stderr)
+}
+
+#[test]
+fn r07_h05_ac20_explicit_x11_without_a_server_exits_1() {
+    let (code, stderr) = r07_run_unreachable_display(&["--x11"]);
+    assert_eq!(code, Some(1), "H05-AC-20: explicit --x11 with no X server exits 1; stderr: {stderr}");
+    assert!(
+        stderr.lines().any(|l| l.starts_with("stele: --x11: could not connect to the X server")),
+        "H05-AC-20: stderr names the --x11 connect failure; stderr: {stderr}"
+    );
+}
+
+#[test]
+fn r07_h05_ac20_auto_detect_falls_back_to_the_terminal_shell_with_a_notice() {
+    let (_code, stderr) = r07_run_unreachable_display(&[]);
+    assert!(
+        stderr.lines().any(|l| l == "stele: no reachable X server; falling back to the terminal shell"),
+        "H05-AC-20: unreachable DISPLAY prints the fallback line; stderr: {stderr}"
+    );
+    assert!(
+        !stderr.contains("--x11: could not connect"),
+        "H05-AC-20: the auto-detect path is not the explicit --x11 error; stderr: {stderr}"
+    );
+}
+
+// ---- R07 pins: the parts of R06-AC-15 that R07 keeps in `backend::x11` ----
+
+fn r07_r06_ac15_fragment(interactive: stele::layout::Interactive) -> Fragment {
+    use stele::layout::{Point, Rect, Size};
+    Fragment {
+        rect: Rect { origin: Point { x: 0.0, y: 0.0 }, size: Size { w: 10.0, h: 10.0 } },
+        kind: FragmentKind::Box { style: stele::style::ComputedStyle::default() },
+        interactive: Some(interactive),
+        clip: None,
+        id: None,
+        is_fixed: false,
+    }
+}
+
+/// R06-AC-15 (kept part): a `nohref` area under the point does not overwrite
+/// an earlier match.
+#[test]
+fn r07_r06_ac15_nohref_area_does_not_overwrite_an_earlier_link_match() {
+    use stele::backend::x11::hit_test_pixel;
+    use stele::layout::{image_map::parse_area, Interactive, Size};
+    let nohref = parse_area(Some("rect"), Some("0,0,10,10"), None).expect("nohref area");
+    assert!(nohref.href.is_none());
+    let fragments = vec![
+        r07_r06_ac15_fragment(Interactive::Link { href: "/earlier".into() }),
+        r07_r06_ac15_fragment(Interactive::ImageMap {
+            areas: vec![nohref].into(),
+            natural: Size { w: 10.0, h: 10.0 },
+        }),
+    ];
+    assert_eq!(hit_test_pixel(&fragments, 5.0, 5.0), Some("/earlier".to_string()));
+}
+
+/// R06-AC-15 (kept part): clicks keep their order between scroll runs.
+#[test]
+fn r07_r06_ac15_coalesce_keeps_click_order_between_scroll_runs() {
+    use stele::backend::x11::{coalesce, XIntent};
+    let batch = vec![
+        XIntent::ScrollBy(60),
+        XIntent::Click { x: 1, y: 2 },
+        XIntent::ScrollBy(60),
+        XIntent::ScrollBy(60),
+        XIntent::Click { x: 3, y: 4 },
+        XIntent::Click { x: 5, y: 6 },
+        XIntent::ScrollBy(-10),
+    ];
+    assert_eq!(
+        coalesce(batch),
+        vec![
+            XIntent::ScrollBy(60),
+            XIntent::Click { x: 1, y: 2 },
+            XIntent::ScrollBy(120),
+            XIntent::Click { x: 3, y: 4 },
+            XIntent::Click { x: 5, y: 6 },
+            XIntent::ScrollBy(-10),
+        ]
+    );
+}
+
+/// R06-AC-15 (kept part): Quit passes through in order; it breaks a scroll run
+/// and does not drop what follows it.
+#[test]
+fn r07_r06_ac15_coalesce_keeps_quit_in_order_and_breaks_scroll_runs() {
+    use stele::backend::x11::{coalesce, XIntent};
+    let batch = vec![
+        XIntent::ScrollBy(60),
+        XIntent::ScrollBy(60),
+        XIntent::Click { x: 1, y: 2 },
+        XIntent::Quit,
+        XIntent::ScrollBy(5),
+        XIntent::ScrollBy(5),
+    ];
+    assert_eq!(
+        coalesce(batch),
+        vec![
+            XIntent::ScrollBy(120),
+            XIntent::Click { x: 1, y: 2 },
+            XIntent::Quit,
+            XIntent::ScrollBy(10),
+        ]
+    );
+}
