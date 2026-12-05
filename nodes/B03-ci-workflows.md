@@ -49,13 +49,13 @@ none: imported
 
 ## Gate
 
-- **B03-AC-1** — `build-substrate` runs in the digest-pinned monolith-builder image and fails only when `rustc`, `cargo` or the cross `gcc` is missing. *Verify:* unpinned.
-- **B03-AC-2** — `m0-acceptance` runs on every pull request, on pushes to `packet/**` and `main`, and on manual dispatch. *Verify:* unpinned.
-- **B03-AC-3** — The `build` job runs `./accept.sh --tty-only` and then `cargo test --workspace --locked` in the pinned image. The unit-test step runs even when the accept step failed, and either failure fails the job. *Verify:* unpinned.
-- **B03-AC-4** — The `build` job uploads the host binary `stele-host` and the `renders` gallery even when an earlier step failed. *Verify:* unpinned.
-- **B03-AC-5** — The `build` job builds the i486 release binary with the canonical pipeline (unwind shim, `-Cpanic=immediate-abort`, the custom target, `-Zbuild-std=std,panic_abort`, `-Zjson-target-spec`) and uploads it as `stele-i486`. *Verify:* unpinned.
+- **B03-AC-1** — `build-substrate` runs in the digest-pinned monolith-builder image and fails only when `rustc`, `cargo` or the cross `gcc` is missing. *Verify:* superseded by B06-AC-3.
+- **B03-AC-2** — `m0-acceptance` runs on every pull request, on pushes to `packet/**` and `main`, and on manual dispatch. *Verify:* `cargo test --locked --jobs 2 --test builder_pin -- --exact --test-threads=2 b03_ac2_triggers_pr_push_packet_main_and_dispatch` exits 0 (pinned by B06).
+- **B03-AC-3** — The `build` job runs `./accept.sh --tty-only` and then `cargo test --workspace --locked` in the pinned image. The unit-test step runs even when the accept step failed, and either failure fails the job. *Verify:* `cargo test --locked --jobs 2 --test builder_pin -- --exact --test-threads=2 b03_ac3_build_in_container_runs_accept_then_unit_tests_always` exits 0 (pinned by B06).
+- **B03-AC-4** — The `build` job uploads the host binary `stele-host` and the `renders` gallery even when an earlier step failed. *Verify:* `cargo test --locked --jobs 2 --test builder_pin -- --exact --test-threads=2 b03_ac4_build_uploads_host_binary_and_renders_always` exits 0 (pinned by B06).
+- **B03-AC-5** — The `build` job builds the i486 release binary with the canonical pipeline (unwind shim, `-Cpanic=immediate-abort`, the custom target, `-Zbuild-std=std,panic_abort`, `-Zjson-target-spec`) and uploads it as `stele-i486`. *Verify:* `cargo test --locked --jobs 2 --test builder_pin -- --exact --test-threads=2 b03_ac5_build_i486_canonical_pipeline_and_upload` exits 0 (pinned by B06).
 - **B03-AC-6** — The `accept` job runs `./accept.sh` on `ubuntu-latest` against the downloaded `stele-i486`, with `qemu-user` and `file` installed; it runs only when the `build` job passed. *Verify:* superseded by B04-AC-7.
-- **B03-AC-7** — `x11-smoke` never fails the workflow. *Verify:* unpinned.
+- **B03-AC-7** — `x11-smoke` never fails the workflow. *Verify:* `cargo test --locked --jobs 2 --test builder_pin -- --exact --test-threads=2 b03_ac7_x11_smoke_is_non_gating` exits 0 (pinned by B06).
 - **B03-AC-8** — `tools/render-gallery.sh` renders every fixture to PNG and text, plus httpforever light and dark, writes `index.html`, and exits 0 when its preconditions hold, whatever the individual renders do. *Verify:* unpinned.
 
 ## Risks
