@@ -5,13 +5,12 @@ name: build-substrate
 # on a GitHub-hosted runner and carries the toolchain M0 needs. This is the
 # M0 vow expressed as CI — prove the environment before the program.
 #
-# Image: ghcr.io/tuckermclean/monolith-builder:20260811-b25ecd2b24a5
-# Digest: sha256:c8978fe3b56cf6ec1714b1b878997c7082cbf9786caa2b8cbcdbd986169c0daf
-# (public package — no registry credentials required)
+# The image comes from ci/monolith-builder.image through the resolve-image job
+# (pinned by digest, charter C11; public package, no registry credentials).
 #
-# Steps use only `run:` (no JS actions, no checkout), so nothing needs Node
-# inside the container: this job is purely the container's own toolchain
-# introspecting itself.
+# The container job uses only `run:` steps (the checkout is in resolve-image,
+# on the runner), so nothing needs Node inside the container: that job is
+# purely the container's own toolchain introspecting itself.
 
 on:
   push:
@@ -23,13 +22,38 @@ permissions:
   contents: read
 
 jobs:
+  resolve-image:
+    runs-on: ubuntu-26.04
+    outputs:
+      image: ${{ steps.pin.outputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read and validate the builder pin
+        id: pin
+        run: |
+          set -euo pipefail
+          ref="$(grep -Ev '^[[:space:]]*(#|$)' ci/monolith-builder.image || true)"
+          if [ "$(printf '%s\n' "$ref" | grep -c .)" != 1 ]; then
+            echo "::error::ci/monolith-builder.image must hold exactly one non-comment line"
+            exit 1
+          fi
+          if ! printf '%s\n' "$ref" | grep -Eq '^ghcr\.io/tuckermclean/monolith-builder@sha256:[0-9a-f]{64}$'; then
+            echo "::error::ci/monolith-builder.image is not a ghcr.io/tuckermclean digest reference"
+            exit 1
+          fi
+          echo "builder image: $ref"
+          echo "image=$ref" >> "$GITHUB_OUTPUT"
+
   toolchain:
     runs-on: ubuntu-26.04
+    needs: resolve-image
     container:
-      image: ghcr.io/tuckermclean/monolith-builder@sha256:c8978fe3b56cf6ec1714b1b878997c7082cbf9786caa2b8cbcdbd986169c0daf
+      image: ${{ needs.resolve-image.outputs.image }}
     steps:
       - name: Image identity
         run: |
+          echo "image = ${{ needs.resolve-image.outputs.image }}"
           echo "::group::os-release"
           cat /etc/os-release 2>/dev/null | head -4 || echo "(no /etc/os-release)"
           echo "::endgroup::"

@@ -1,0 +1,72 @@
+name: rebuild-monolith-builder
+
+# Manual only: builds tools/monolith-builder-audit.Dockerfile (the pinned builder image
+# plus the audit tools) and pushes it to ghcr.io/tuckermclean/stele-builder-audit:<tag>
+# with max-mode provenance. The pushed digest is printed and put in the step summary;
+# adopting it anywhere is a separate, reviewed change. Run steps only, no third-party actions.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Image tag (letters, digits, . _ -; at most 64 characters)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate the tag
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if ! printf '%s\n' "$TAG" | grep -Eq '^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$'; then
+            echo "::error::tag must match ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$"
+            exit 1
+          fi
+
+      - name: Dockerfile FROM equals the pin file
+        run: |
+          set -euo pipefail
+          pin="$(grep -Ev '^[[:space:]]*(#|$)' ci/monolith-builder.image)"
+          from="$(grep -E '^FROM[[:space:]]' tools/monolith-builder-audit.Dockerfile | awk '{print $2}')"
+          if [ "$(printf '%s\n' "$pin" | grep -c .)" != 1 ] || [ "$from" != "$pin" ]; then
+            echo "::error::Dockerfile FROM ($from) differs from ci/monolith-builder.image ($pin)"
+            exit 1
+          fi
+
+      - name: Log in to ghcr.io
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GH_ACTOR" --password-stdin
+
+      - name: Build and push with provenance
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          docker buildx create --use --driver docker-container
+          docker buildx build \
+            --file tools/monolith-builder-audit.Dockerfile \
+            --provenance=mode=max \
+            --metadata-file "$RUNNER_TEMP/metadata.json" \
+            --tag "ghcr.io/tuckermclean/stele-builder-audit:${TAG}" \
+            --push .
+          digest="$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/metadata.json")"
+          case "$digest" in
+            sha256:????????????????????????????????????????????????????????????????) ;;
+            *) echo "::error::no pushed digest in the build metadata"; exit 1 ;;
+          esac
+          echo "pushed: ghcr.io/tuckermclean/stele-builder-audit@${digest}"
+          echo "pushed: \`ghcr.io/tuckermclean/stele-builder-audit@${digest}\`" >> "$GITHUB_STEP_SUMMARY"
