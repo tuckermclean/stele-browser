@@ -513,3 +513,162 @@ fn b06_ac5_rebuild_workflow_dispatch_only_pinned_and_pushes_to_audit_image() {
 
     assert!(text.contains("ghcr.io/tuckermclean/stele-builder-audit"), "{f}: push target stele-builder-audit missing");
 }
+
+// ---------------------------------------------------------------------------------------
+// Added cases (fresh review at 5843902): the AC-5 push target, the AC-4 no-fallback check
+// and the AC-2 bare-name check, each read from non-comment logical lines.
+// ---------------------------------------------------------------------------------------
+
+/// Drop a trailing ` #` / tab-`#` comment.
+fn b06x_strip_trailing_comment(l: &str) -> &str {
+    let b = l.as_bytes();
+    for i in 1..b.len() {
+        if b[i] == b'#' && (b[i - 1] == b' ' || b[i - 1] == b'\t') {
+            return &l[..i];
+        }
+    }
+    l
+}
+
+/// Non-comment logical lines of a shell-ish text: full-line and trailing comments dropped,
+/// `\` continuations joined.
+fn b06x_logical_lines(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for raw in text.lines() {
+        if raw.trim_start().starts_with('#') {
+            continue;
+        }
+        let l = b06x_strip_trailing_comment(raw).trim_end();
+        if let Some(s) = l.strip_suffix('\\') {
+            cur.push_str(s);
+            cur.push(' ');
+        } else {
+            cur.push_str(l);
+            if !cur.trim().is_empty() {
+                out.push(std::mem::take(&mut cur));
+            } else {
+                cur.clear();
+            }
+        }
+    }
+    if !cur.trim().is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// Command segments of a logical line (split on `&&`, `||`, `;`, `|`), as unquoted tokens.
+fn b06x_segments(line: &str) -> Vec<Vec<String>> {
+    line.replace("&&", ";")
+        .replace("||", ";")
+        .replace('|', ";")
+        .split(';')
+        .map(|s| s.split_whitespace().map(|t| b06_unquote(t).to_string()).collect::<Vec<String>>())
+        .filter(|t| !t.is_empty())
+        .collect()
+}
+
+/// Tags given by `--tag X`, `--tag=X`, `-t X`, `-t=X`, `-tX`.
+fn b06x_tags(toks: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < toks.len() {
+        let t = toks[i].as_str();
+        if t == "--tag" || t == "-t" {
+            if let Some(v) = toks.get(i + 1) {
+                out.push(b06_unquote(v).to_string());
+            }
+            i += 1;
+        } else if let Some(v) = t.strip_prefix("--tag=") {
+            out.push(b06_unquote(v).to_string());
+        } else if let Some(v) = t.strip_prefix("-t") {
+            if !t.starts_with("--") {
+                out.push(b06_unquote(v.strip_prefix('=').unwrap_or(v)).to_string());
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+fn b06x_audit_target(t: &str) -> bool {
+    t.starts_with("ghcr.io/tuckermclean/stele-builder-audit:") || t.starts_with("ghcr.io/tuckermclean/stele-builder-audit@")
+}
+
+fn b06x_find(toks: &[String], seq: &[&str]) -> Option<usize> {
+    (0..toks.len().saturating_sub(seq.len() - 1)).find(|&i| seq.iter().enumerate().all(|(k, s)| toks[i + k] == *s))
+}
+
+#[test]
+fn b06_ac5_push_flag_and_every_tag_targets_the_audit_image() {
+    let f = ".github/workflows/rebuild-monolith-builder.yml";
+    let text = b06_read(f);
+    let mut builds = 0;
+    for line in b06x_logical_lines(&text) {
+        for seg in b06x_segments(&line) {
+            if let Some(p) = b06x_find(&seg, &["docker", "buildx", "build"]) {
+                builds += 1;
+                let args = &seg[p..];
+                assert!(
+                    !args.iter().any(|t| t == "--push=false"),
+                    "{f}: `--push=false` in the buildx build: {line}"
+                );
+                assert!(
+                    args.iter().any(|t| t == "--push" || t == "--push=true"),
+                    "{f}: the buildx build has no `--push`: {line}"
+                );
+                let tags = b06x_tags(args);
+                assert!(!tags.is_empty(), "{f}: the buildx build has no tag: {line}");
+                for t in tags {
+                    assert!(b06x_audit_target(&t), "{f}: buildx tag `{t}` is not the audit image: {line}");
+                }
+            }
+            if let Some(p) = b06x_find(&seg, &["docker", "buildx", "imagetools", "create"]) {
+                for t in b06x_tags(&seg[p..]) {
+                    assert!(b06x_audit_target(&t), "{f}: imagetools tag `{t}` is not the audit image: {line}");
+                }
+            }
+            let push = b06x_find(&seg, &["docker", "push"]).map(|p| p + 2).or_else(|| b06x_find(&seg, &["docker", "image", "push"]).map(|p| p + 3));
+            if let Some(p) = push {
+                for t in seg[p..].iter().filter(|t| !t.starts_with('-')) {
+                    assert!(b06x_audit_target(t), "{f}: docker push target `{t}` is not the audit image: {line}");
+                }
+            }
+        }
+    }
+    assert!(builds >= 1, "{f}: no `docker buildx build` command");
+}
+
+fn b06x_has_word(line: &str, w: &str) -> bool {
+    line.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).any(|t| t == w)
+}
+
+#[test]
+fn b06_ac4_dockerfile_has_no_fallback_install() {
+    let df = b06_read("tools/monolith-builder-audit.Dockerfile");
+    for l in b06_dockerfile_lines(&df) {
+        assert!(!l.contains("||"), "no `||` fallback in the Dockerfile: {l}");
+        for w in ["binstall", "curl", "wget"] {
+            assert!(!b06x_has_word(&l, w), "no `{w}` in the Dockerfile: {l}");
+        }
+    }
+}
+
+#[test]
+fn b06_ac2_no_workflow_names_the_builder_image_without_a_digest_regex() {
+    let bare = "ghcr.io/tuckermclean/monolith-builder";
+    for (name, text) in b06_workflow_files() {
+        for l in b06x_logical_lines(&text) {
+            let mut scan = l.as_str();
+            while let Some(p) = scan.find(bare) {
+                let after = &scan[p + bare.len()..];
+                assert!(
+                    after.starts_with("@sha256:[0-9a-f]{64}"),
+                    "{name}: bare builder image name (implicit :latest): {l}"
+                );
+                scan = after;
+            }
+        }
+    }
+}
