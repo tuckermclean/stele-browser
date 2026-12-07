@@ -936,3 +936,164 @@ fn b07_ac5_accept_sh_prints_one_status_line_per_attestation_check_and_none_fails
         assert!(!hits[0].starts_with("FAIL"), "B07-AC-5: {label} must not FAIL without artifacts: {:?}", hits[0]);
     }
 }
+
+// ---------------------------------------------------------------------------
+// Review findings: ELF32, no bytecode writes, unlisted vendored files, the
+// checksums file's source column, a missing checksums file.
+
+impl ProvFx {
+    /// A 32-bit i386 ELF built with system binutils (`as --32`, `ld -m
+    /// elf_i386`), with a `.dep-v0` section holding the zlib-compressed `json`
+    /// when given; mtime pinned to the past.
+    fn elf32(&self, name: &str, json: Option<&str>) -> PathBuf {
+        let p = self.w.root.join(name);
+        let s = self.w.root.join(format!("{name}.s"));
+        let o = self.w.root.join(format!("{name}.o"));
+        fs::write(&s, ".globl _start\n.text\n_start:\n movl $1, %eax\n xorl %ebx, %ebx\n int $0x80\n").unwrap();
+        run_tool("as", &[os("--32"), s.as_os_str(), os("-o"), o.as_os_str()], &self.w.root, None);
+        run_tool("ld", &[os("-m"), os("elf_i386"), o.as_os_str(), os("-o"), p.as_os_str()], &self.w.root, None);
+        if let Some(j) = json {
+            let raw = self.w.root.join(format!("{name}.json"));
+            let z = self.w.root.join(format!("{name}.z"));
+            fs::write(&raw, j).unwrap();
+            run_tool(
+                "python3",
+                &[
+                    os("-c"),
+                    os("import sys,zlib;open(sys.argv[2],'wb').write(zlib.compress(open(sys.argv[1],'rb').read()))"),
+                    raw.as_os_str(),
+                    z.as_os_str(),
+                ],
+                &self.w.root,
+                None,
+            );
+            run_tool(
+                "objcopy",
+                &[os("--add-section"), OsStr::new(&format!(".dep-v0={}", z.display())), p.as_os_str()],
+                &self.w.root,
+                None,
+            );
+        }
+        let f = fs::OpenOptions::new().write(true).open(&p).unwrap();
+        f.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000)).unwrap();
+        p
+    }
+}
+
+#[test]
+fn b07_ac3_elf32_provenance_passes_on_a_matching_section_and_leaves_the_binary_alone() {
+    let fx = ProvFx::new("ac3-elf32-pass");
+    let elf = fx.elf32("good32", Some(&dep_json(GOOD)));
+    fx.check(&elf).expect("PASS", "provenance", 0, "B07-AC-3 ELF32 matching");
+}
+
+#[test]
+fn b07_ac3_elf32_provenance_fails_on_an_elf_without_the_section() {
+    let fx = ProvFx::new("ac3-elf32-nosection");
+    let elf = fx.elf32("plain32", None);
+    let line = fx.check(&elf).expect("FAIL", "provenance", 1, "B07-AC-3 ELF32 no section");
+    assert!(line.contains(".dep-v0"), "B07-AC-3 ELF32: the FAIL line must name the section: {line:?}");
+}
+
+#[test]
+fn b07_ac3_elf32_provenance_fails_when_the_package_list_differs() {
+    let fx = ProvFx::new("ac3-elf32-differs");
+    let missing: Vec<_> = GOOD.iter().filter(|p| p.0 != "beta").cloned().collect();
+    let elf = fx.elf32("missing32", Some(&dep_json(&missing)));
+    let line = fx.check(&elf).expect("FAIL", "provenance", 1, "B07-AC-3 ELF32 differs");
+    assert!(line.contains("beta"), "B07-AC-3 ELF32: the FAIL line must name \"beta\": {line:?}");
+    assert!(!line.contains("no .dep-v0 section") && !line.contains("has no .dep-v0"), "B07-AC-3 ELF32: section not found: {line:?}");
+}
+
+fn dirs_named(root: &Path, name: &str, found: &mut Vec<PathBuf>) {
+    if let Ok(rd) = fs::read_dir(root) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                if p.file_name().map_or(false, |n| n == name) {
+                    found.push(p.clone());
+                }
+                dirs_named(&p, name, found);
+            }
+        }
+    }
+}
+
+#[test]
+fn b07_ac3_provenance_check_writes_no_bytecode_cache() {
+    let fx = ProvFx::new("ac3-nopycache");
+    let tree = fx.w.root.join("tree");
+    fs::create_dir_all(tree.join("ci")).unwrap();
+    fs::create_dir_all(tree.join("tools")).unwrap();
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
+    fs::copy(repo.join("ci/check-provenance.py"), tree.join("ci/check-provenance.py")).unwrap();
+    fs::copy(repo.join("tools/gen-attestations.py"), tree.join("tools/gen-attestations.py")).unwrap();
+    let elf = fx.elf("good", Some(&dep_json(GOOD)));
+    let out = Command::new(sys_tool("python3").expect("python3"))
+        .arg("-I")
+        .arg(tree.join("ci/check-provenance.py"))
+        .args([os("--bin"), elf.as_os_str(), os("--metadata"), fx.meta.as_os_str()])
+        .current_dir(&fx.w.root)
+        .env_clear()
+        .env("PATH", &fx.w.bin)
+        .env("HOME", &fx.w.root)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "B07-AC-3: {}", String::from_utf8_lossy(&out.stdout));
+    let mut found = Vec::new();
+    dirs_named(&tree, "__pycache__", &mut found);
+    assert!(found.is_empty(), "B07-AC-3: the check wrote bytecode into the tree: {found:?}");
+}
+
+#[test]
+fn b07_ac2_git_package_fails_when_the_vendored_copy_has_an_unlisted_file() {
+    let fx = VendorFx::new("ac2-unlisted");
+    fs::write(fx.vendor.join("protolith-0.1.0/build.rs"), "fn main() {}\n").unwrap();
+    fx.expect_fail("protolith", "B07-AC-2 vendored git copy with a file not in the files map");
+}
+
+#[test]
+fn b07_ac1_registry_crate_fails_when_the_vendored_copy_has_an_unlisted_file() {
+    let fx = VendorFx::new("ac1-unlisted");
+    fs::write(fx.vendor.join("regcrate-1.0.0/build.rs"), "fn main() {}\n").unwrap();
+    fx.expect_fail("regcrate", "B07-AC-1 vendored registry crate with a file not in the files map");
+}
+
+#[test]
+fn b07_ac2_git_package_fails_when_the_checksums_file_records_another_source() {
+    let fx = VendorFx::new("ac2-source");
+    let other = "0123456789abcdef0123456789abcdef01234567";
+    fs::write(
+        &fx.sums,
+        format!(
+            "# name version source checksum\n\
+protolith 0.1.0 {} {}\n\
+stdcrate 0.2.0 {REG} {}\n",
+            git_source(&format!("?rev={other}"), other),
+            fx.git_sum,
+            fx.std_sum
+        ),
+    )
+    .unwrap();
+    fx.expect_fail("protolith", "B07-AC-2 checksums file source differs from the lock");
+}
+
+#[test]
+fn b07_ac1_vendor_check_fails_when_the_checksums_file_is_missing() {
+    // a tree that needs no checksums entry at all (registry crate only), so only
+    // the absent file itself can fail it
+    let fx = VendorFx::new("ac1-nosums");
+    fs::write(
+        &fx.lock,
+        format!(
+            "version = 4\n\n[[package]]\nname = \"regcrate\"\nversion = \"1.0.0\"\nsource = \"{REG}\"\nchecksum = \"{REG_SUM}\"\n\n\
+[[package]]\nname = \"stele\"\nversion = \"0.1.0\"\n"
+        ),
+    )
+    .unwrap();
+    fs::remove_dir_all(fx.vendor.join("protolith-0.1.0")).unwrap();
+    fs::remove_dir_all(fx.vendor.join("stdcrate-0.2.0")).unwrap();
+    fs::remove_file(&fx.sums).unwrap();
+    fx.expect_fail("vendor-checksums.txt", "B07-AC-1 missing checksums file");
+}
