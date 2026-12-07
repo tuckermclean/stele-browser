@@ -28,12 +28,21 @@
 #   target/i486-monolith-linux-musl/release/stele
 # Build it with the canonical pipeline (inside the monolith-builder image;
 # the unwind shim in RUSTFLAGS below is the CI/local linker workaround —
-# see the "Build i486 release binary" CI step for its full derivation):
+# see the "Build i486 release binary" CI step for its full derivation).
+# The build reads only the vendored, checksum-verified tree and is made by
+# cargo-auditable, so the binary carries its dependency list (.dep-v0):
+#   ci/vendor.sh                      # vendor/ + vendor/cargo-config.toml
+#   STELE_BOOTSTRAP_AUDIT_TOOLS=1 ci/ensure-audit-tools.sh
 #   export RUSTFLAGS="-L /tmp/unwindshim -Zunstable-options -Cpanic=immediate-abort"
-#   cargo build --release \
+#   RUSTC="$PWD/ci/rustc-unstable-options.sh" cargo auditable build --release \
+#     --offline --locked --config vendor/cargo-config.toml \
 #     --target targets/i486-monolith-linux-musl.json \
 #     -Zbuild-std=std,panic_abort \
 #     -Zjson-target-spec   # this nightly gates .json target specs behind it
+# ci/rustc-unstable-options.sh adds -Zunstable-options to cargo-auditable's own
+# `rustc --print=cfg --target=<json>` query (set STELE_REAL_RUSTC to pick the
+# real rustc). `./accept.sh --attest-only` then runs the three A6 attestation
+# checks against that build.
 # -Cpanic=immediate-abort (packet size-squeeze-floppy) drops std's formatted-
 # panic-message machinery from the release binary — panic=abort never
 # unwinds to read that message anyway, so this is pure fat-trim, not a
@@ -116,7 +125,7 @@ a6_report() {  # a6_report <label> <exit code> <script output>
     0) pass "${line:-$label: ok}" ;;
     1) bad  "${line:-$label: failed}" ;;
     3|126|127) pend "${line:-$label: not run (exit $rc) — python3 or ci/ script unavailable}" ;;
-    *) bad  "$label: ... (exit $rc)${line:+ — $line}" ;;
+    *) bad  "$label: check exited unexpectedly (exit $rc)${line:+ — $line}" ;;
   esac
 }
 a6_attestation() {

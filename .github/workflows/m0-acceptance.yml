@@ -169,7 +169,7 @@ jobs:
           STELE_BOOTSTRAP_AUDIT_TOOLS: "1"
         run: |
           set -euxo pipefail
-          STELE_BOOTSTRAP_AUDIT_TOOLS=1 ci/ensure-audit-tools.sh
+          ci/ensure-audit-tools.sh
 
       - name: Build i486 release binary (canonical pipeline)
         run: |
@@ -212,6 +212,11 @@ jobs:
           # <the json target>`, which does not necessarily receive the -Z flag
           # below; the env form reaches every cargo it spawns.
           export CARGO_UNSTABLE_JSON_TARGET_SPEC=true
+          # cargo-auditable's `rustc --print=cfg --target=<json>` query needs
+          # -Zunstable-options on this nightly; the shim adds it (the rustup
+          # proxy stays the real rustc, so rust-toolchain.toml's pin applies).
+          export STELE_REAL_RUSTC="$(command -v rustc)"
+          export RUSTC="$PWD/ci/rustc-unstable-options.sh"
           cargo build --release --offline --locked \
             --config vendor/cargo-config.toml \
             --target targets/i486-monolith-linux-musl.json \
