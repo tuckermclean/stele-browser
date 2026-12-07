@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| shell | H04, H05, R02, R07, R08 | H08 | M |
+| shell | H04, H05, R02, R07, R08 | B09, H08 | M |
 
 **Owns:** `src/backend/choice.rs`, `tests/backend_choice.rs`
 **Resolves:** #131

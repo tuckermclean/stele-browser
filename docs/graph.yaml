@@ -427,3 +427,15 @@ nodes:
     track: build
     owns: ["tests/attestation_checks.rs"]
     summary: "Charter C8's ceremony: crates vendored at build time against committed checksums, a cargo-auditable i486 binary, and cargo audit, each checked by accept.sh as PASS, FAIL or PENDING; a git package passes only when its lock source pins a full commit and its vendored copy matches it."
+  - id: B08
+    name: first-paint-race
+    deps: [B03, G02, G04, G07]
+    track: build
+    owns: ["tools/first-paint-race/", "tests/first_paint_race.rs", "docs/evidence/first-paint-race.md", "docs/evidence/first-paint-race/before.csv", "docs/evidence/first-paint-race/detector-check/"]
+    summary: "The emulated rehearsal of charter M7: a local 86Box harness (486SP3G, i486DX2/66, 32 MB) that races Stele against Netscape 4 to first paint on four fixtures, cold and warm, and the committed 'before' record on the stele-i486 built from 35e2a98, the last build before the protolith migration."
+  - id: B09
+    name: first-paint-race-after
+    deps: [B08, H07, R10]
+    track: build
+    owns: ["docs/evidence/first-paint-race/after.csv", "docs/evidence/first-paint-race/detector-check-after/", "tests/first_paint_race_after.rs"]
+    summary: "Once the protolith migration has merged, B08's harness races the build after it on the same pages, machine profile and Netscape build, and the record compares the two runs."

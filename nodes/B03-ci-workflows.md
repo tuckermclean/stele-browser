@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| done | B01, B02 | B04, B06, B07 | S |
+| done | B01, B02 | B04, B06, B07, B08 | S |
 
 **Owns:** `.github/`, `tools/render-gallery.sh`
 
