@@ -258,3 +258,44 @@ fn r08_reference_render_is_800_wide_and_not_one_flat_colour() {
         "reference render is a single flat colour; the conversion checks would prove nothing"
     );
 }
+
+/// Today's `--render-fb` writes the whole `height * stride` buffer from offset 0, so on a
+/// framebuffer taller than the page every row below the page is blanked (visible bytes 0).
+/// The device is pre-filled with 0xAA; padding bytes are deliberately not asserted.
+fn rows_below_short_page(test: &str, label: &str, bpp: usize, stride: usize) {
+    let s = Scratch::new(test);
+    let img = reference_render(&s);
+    let rows = img.h + 50;
+    let (sysfs, dev) = fake_fb(&s, 800, rows, bpp, stride);
+    std::fs::write(&dev, vec![0xAAu8; rows * stride]).expect("pre-fill device");
+    let out = run_render_fb(&sysfs, &dev, fixture("basic.html").as_os_str());
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(out.status.success(), "{label}: --render-fb exit {:?}; stderr: {stderr}", out.status.code());
+    let got = std::fs::read(&dev).expect("read device");
+    assert_eq!(got.len(), rows * stride, "{label}: device file length");
+    let want = expected_bytes(&img, bpp, stride, rows);
+    let bp = bpp / 8;
+    let vis = 800 * bp;
+    for y in 0..rows {
+        let (g, w) = (&got[y * stride..y * stride + vis], &want[y * stride..y * stride + vis]);
+        if let Some(i) = g.iter().zip(w).position(|(a, b)| a != b) {
+            panic!(
+                "{label}: first differing row {y} (page has {} rows), pixel {}: got {:#04x}, want {:#04x}",
+                img.h,
+                i / bp,
+                g[i],
+                w[i]
+            );
+        }
+    }
+}
+
+#[test]
+fn r08_ac1_rows_below_a_short_page_are_blanked_32bpp() {
+    rows_below_short_page("ac1-below32", "R08-AC-1 rows below page 32 bpp", 32, 3328);
+}
+
+#[test]
+fn r08_ac1_rows_below_a_short_page_are_blanked_16bpp() {
+    rows_below_short_page("ac1-below16", "R08-AC-1 rows below page 16 bpp", 16, 1664);
+}
