@@ -1420,3 +1420,107 @@ fn b07_ac6_workflow_runs_accept_attest_only_after_the_i486_build() {
         .expect("B07-AC-6: no step after the i486 build runs ./accept.sh --attest-only");
     never_ignores_failure(&steps[i], "B07-AC-6 attest-only");
 }
+
+// ===========================================================================
+// B07-AC-6, CI run 47737990603: cargo-auditable asks `$RUSTC` for the custom
+// target's cfg without -Zunstable-options, which the pinned nightly refuses.
+// ci/rustc-unstable-options.sh is the shim that adds it; the i486 step exports
+// RUSTC to it. Also: accept.sh's header documents the canonical build, and the
+// unexpected-exit line carries no `...` placeholder.
+
+fn shim_path() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("ci/rustc-unstable-options.sh")
+}
+
+/// Run the shim with a stub `rustc` first on a controlled PATH; the stub records
+/// its argv (one per line) and exits with `rc`. Returns (recorded argv, exit code).
+fn run_shim(name: &str, args: &[&str], rc: i32, real_rustc_env: bool) -> (Vec<String>, i32) {
+    let s = Scratch::new(name);
+    let rec = s.root.join("rustc.argv");
+    let body = format!("#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> {}; done\nexit {rc}\n", rec.display());
+    write_exec(&s.bin.join("rustc"), &body);
+    let mut cmd = Command::new(shim_path());
+    cmd.args(args).current_dir(&s.root).env_clear().env("PATH", &s.bin).env("HOME", &s.root);
+    if real_rustc_env {
+        let other = s.root.join("other-rustc");
+        write_exec(&other, &body);
+        cmd.env("STELE_REAL_RUSTC", &other);
+    }
+    let out = cmd.output().unwrap_or_else(|e| panic!("B07-AC-6: cannot run {}: {e}", shim_path().display()));
+    let argv = fs::read_to_string(&rec).unwrap_or_default().lines().map(|l| l.to_string()).collect();
+    (argv, out.status.code().expect("shim killed by a signal"))
+}
+
+#[test]
+fn b07_ac6_shim_runs_rustc_with_unstable_options_first_and_the_args_in_order() {
+    let (argv, _) = run_shim("shim-order", &["--print=cfg", "--target=/x/y.json"], 0, false);
+    assert_eq!(argv, ["-Zunstable-options", "--print=cfg", "--target=/x/y.json"], "B07-AC-6: rustc argv");
+}
+
+#[test]
+fn b07_ac6_shim_passes_arguments_with_spaces_unchanged() {
+    let (argv, _) = run_shim("shim-space", &["--cfg", "a b", "--target=/x y/z.json", "-Cfoo=bar baz"], 0, false);
+    assert_eq!(
+        argv,
+        ["-Zunstable-options", "--cfg", "a b", "--target=/x y/z.json", "-Cfoo=bar baz"],
+        "B07-AC-6: arguments with spaces must survive"
+    );
+}
+
+#[test]
+fn b07_ac6_shim_propagates_the_exit_status_of_rustc() {
+    let (argv, code) = run_shim("shim-rc", &["--version"], 7, false);
+    assert_eq!(argv.first().map(String::as_str), Some("-Zunstable-options"), "B07-AC-6: rustc was not run: {argv:?}");
+    assert_eq!(code, 7, "B07-AC-6: the shim must exit with rustc's status");
+}
+
+#[test]
+fn b07_ac6_shim_runs_stele_real_rustc_when_set() {
+    let (argv, code) = run_shim("shim-real", &["-V"], 5, true);
+    assert_eq!(argv, ["-Zunstable-options", "-V"], "B07-AC-6: STELE_REAL_RUSTC rustc argv");
+    assert_eq!(code, 5, "B07-AC-6: exit status through STELE_REAL_RUSTC");
+}
+
+#[test]
+fn b07_ac6_workflow_exports_rustc_as_the_shim_before_the_i486_build() {
+    let (_, steps) = wf_build();
+    let t = &steps[wf_i486(&steps)];
+    let ls: Vec<&str> = t.lines().collect();
+    let build_at = ls.iter().position(|l| l.contains("cargo build --release")).unwrap();
+    let exp = ls[..build_at]
+        .iter()
+        .position(|l| {
+            let v = l.trim().strip_prefix("export RUSTC=").map(|v| v.trim_matches(|c| c == '"' || c == '\'').to_string());
+            matches!(v, Some(v) if v.ends_with("ci/rustc-unstable-options.sh") && !v.starts_with("ci/") && !v.starts_with("./"))
+        })
+        .unwrap_or_else(|| {
+            panic!("B07-AC-6: the i486 step must `export RUSTC=<absolute path>/ci/rustc-unstable-options.sh` before `cargo build --release`:\n{t}")
+        });
+    assert!(exp < build_at);
+}
+
+#[test]
+fn b07_ac6_accept_sh_header_documents_the_vendored_auditable_offline_build() {
+    let text = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/accept.sh")).unwrap();
+    let end = text.find("set -uo pipefail").expect("set -uo pipefail");
+    let header = &text[..end];
+    for want in ["ci/vendor.sh", "cargo auditable build", "--offline", "--config vendor/cargo-config.toml", "ci/rustc-unstable-options.sh"] {
+        assert!(header.contains(want), "B07-AC-6: accept.sh's header must mention {want:?}");
+    }
+}
+
+#[test]
+fn b07_ac6_unexpected_exit_line_has_no_placeholder() {
+    for (idx, label) in ["A6 vendor", "A6 provenance", "A6 audit"].iter().enumerate() {
+        let mut rcs = [3, 3, 3];
+        rcs[idx] = 2;
+        let s = attest_scratch(&format!("ac6-nophold{idx}"), rcs, idx == 1);
+        let (lines, _) = s.run(&[]);
+        let hits = find(&lines, &format!("FAIL {label}:"));
+        assert_eq!(hits.len(), 1, "B07-AC-6: want one FAIL {label} line for exit 2: {lines:#?}");
+        let l = hits[0];
+        assert!(!l.contains("..."), "B07-AC-6: the unexpected-exit line has a `...` placeholder: {l:?}");
+        assert!(l.contains("exit 2") || l.contains(" 2"), "B07-AC-6: must name exit code 2: {l:?}");
+        assert!(l.contains("unexpected"), "B07-AC-6: must say the check exited unexpectedly: {l:?}");
+    }
+}
