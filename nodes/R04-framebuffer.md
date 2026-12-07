@@ -39,16 +39,16 @@ none: imported
 
 ## Gate
 
-- **R04-AC-1** — The sysfs values are trimmed before they are parsed, so trailing newlines are accepted. *Verify:* `cargo test --locked --jobs 2 --lib -- --exact --test-threads=2 backend::fb::tests::parse_fb_info_trims_trailing_newlines_like_real_sysfs_files` exits 0.
-- **R04-AC-2** — A `virtual_size` that is not exactly two integers (`garbage`, empty, one field, three fields) is an error. *Verify:* `cargo test --locked --jobs 2 --lib -- --exact --test-threads=2 backend::fb::tests::parse_fb_info_rejects_garbage_virtual_size` exits 0.
-- **R04-AC-3** — `read_fb_info_from` reads the width, height, depth and stride from the three files of a sysfs directory. *Verify:* `cargo test --locked --jobs 2 --lib -- --exact --test-threads=2 backend::fb::tests::read_fb_info_from_reads_real_files_from_a_tmp_dir` exits 0.
-- **R04-AC-4** — At 32 bpp each pixel becomes `B, G, R, 0`. *Verify:* `cargo test --locked --jobs 2 --lib -- --exact --test-threads=2 backend::fb::tests::convert_32bpp_produces_exact_bgrx_bytes_no_padding` exits 0.
-- **R04-AC-5** — At 16 bpp each pixel becomes RGB565, little-endian. *Verify:* `cargo test --locked --jobs 2 --lib -- --exact --test-threads=2 backend::fb::tests::convert_16bpp_produces_exact_rgb565_bytes_no_padding` exits 0.
-- **R04-AC-6** — Rows start at multiples of the stride, with zero padding after a narrower surface; a surface larger than the framebuffer, or rows wider than the stride, are clipped rather than overflowing. *Verify:* `cargo test --locked --jobs 2 --lib -- --exact --test-threads=2 backend::fb::tests::convert_pads_rows_when_surface_is_narrower_than_stride backend::fb::tests::convert_clips_a_surface_larger_than_the_framebuffer_instead_of_overflowing backend::fb::tests::convert_stride_narrower_than_full_row_clips_the_row_rather_than_overflowing` exits 0.
-- **R04-AC-7** — A depth of 24 bpp is `UnsupportedBpp(24)`, not a panic. *Verify:* `cargo test --locked --jobs 2 --lib -- --exact --test-threads=2 backend::fb::tests::convert_unsupported_bpp_is_a_clean_err` exits 0.
-- **R04-AC-8** — `write_to_device` writes exactly the given bytes to the device file. *Verify:* `cargo test --locked --jobs 2 --lib -- --exact --test-threads=2 backend::fb::tests::write_to_device_to_a_writable_tmp_file_succeeds_and_writes_the_exact_bytes` exits 0.
-- **R04-AC-9** — `render_to_device` reads a scratch sysfs directory, converts the surface and writes the expected bytes to a scratch device file. *Verify:* `cargo test --locked --jobs 2 --lib -- --exact --test-threads=2 backend::fb::tests::render_to_device_end_to_end_with_tmp_sysfs_and_a_writable_tmp_device_succeeds` exits 0.
-- **R04-AC-10** — A missing sysfs directory or file, garbage in a file, a garbage depth or stride, and a missing device are clean errors, not panics; `write_to_device` never creates the device; `GeometryTooLarge` guards a buffer the target cannot address. *Verify:* unpinned (not checked with a scratch edit in this mapping; `GeometryTooLarge` has no test).
+- **R04-AC-1** — The sysfs values are trimmed before they are parsed, so trailing newlines are accepted. *Verify:* superseded by R08-AC-3.
+- **R04-AC-2** — A `virtual_size` that is not exactly two integers (`garbage`, empty, one field, three fields) is an error. *Verify:* superseded by R08-AC-3.
+- **R04-AC-3** — `read_fb_info_from` reads the width, height, depth and stride from the three files of a sysfs directory. *Verify:* superseded by R08-AC-3.
+- **R04-AC-4** — At 32 bpp each pixel becomes `B, G, R, 0`. *Verify:* superseded by R08-AC-1.
+- **R04-AC-5** — At 16 bpp each pixel becomes RGB565, little-endian. *Verify:* superseded by R08-AC-2.
+- **R04-AC-6** — Rows start at multiples of the stride, with zero padding after a narrower surface; a surface larger than the framebuffer, or rows wider than the stride, are clipped rather than overflowing. *Verify:* superseded by R08-AC-2.
+- **R04-AC-7** — A depth of 24 bpp is `UnsupportedBpp(24)`, not a panic. *Verify:* superseded by R08-AC-3.
+- **R04-AC-8** — `write_to_device` writes exactly the given bytes to the device file. *Verify:* superseded by R08-AC-3.
+- **R04-AC-9** — `render_to_device` reads a scratch sysfs directory, converts the surface and writes the expected bytes to a scratch device file. *Verify:* superseded by R08-AC-3.
+- **R04-AC-10** — A missing sysfs directory or file, garbage in a file, a garbage depth or stride, and a missing device are clean errors, not panics; `write_to_device` never creates the device; `GeometryTooLarge` guards a buffer the target cannot address. *Verify:* superseded by R08-AC-4.
 
 ## Risks
 

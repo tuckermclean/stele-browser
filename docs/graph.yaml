@@ -250,7 +250,7 @@ nodes:
     name: framebuffer
     deps: [R01]
     track: done
-    status: imported
+    status: pinned
     owns: ["src/backend/fb.rs"]
     summary: "The Linux framebuffer output of --render-fb, std only: geometry from sysfs, BGRX 32 bpp and RGB565 16 bpp conversion with stride padding and clipping, and one sequential write to the device."
   - id: R05
