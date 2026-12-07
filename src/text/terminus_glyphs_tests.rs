@@ -188,3 +188,35 @@ fn lookup_is_total_over_unusual_size_px() {
         assert!(g.cell_w > 0 && g.cell_w <= 16, "unexpected cell_w {} for size_px={size}", g.cell_w);
     }
 }
+
+/// Pins T01-AC-9 for node T04: the fallback box of the 20, 24 and 32px
+/// buckets (both weights) is the same 1-pixel-inset hollow shape, computed
+/// here from the cell size rather than copied from the generated table.
+#[test]
+fn fallback_box_at_the_20_24_32px_buckets_is_the_1px_inset_hollow_box() {
+    for (size, w, h) in [(20.0_f32, 10u8, 20u8), (24.0, 12, 24), (32.0, 16, 32)] {
+        for weight in [FontWeight::Normal, FontWeight::Bold] {
+            for ch in ['日', '\u{7f}', '\u{10FFFF}'] {
+                let g = terminus_glyphs::lookup(size, weight, ch);
+                assert_eq!((g.cell_w, g.cell_h), (w, h), "cell size at {size}px for {ch:?}");
+                let GlyphRows::Wide(rows) = g.rows else {
+                    panic!("fallback at {size}px must be Wide rows");
+                };
+                assert_eq!(rows.len(), h as usize, "row count at {size}px");
+                let full: u16 = ((1u32 << (w - 2)) - 1) as u16 * 2; // bits 1..=w-2
+                let sides: u16 = 1 | (1 << (w - 3)); // bits 1 and w-2, shifted below
+                let sides = sides << 1;
+                for (y, &row) in rows.iter().enumerate() {
+                    let want = if y == 0 || y == h as usize - 1 {
+                        0
+                    } else if y == 1 || y == h as usize - 2 {
+                        full
+                    } else {
+                        sides
+                    };
+                    assert_eq!(row, want, "row {y} at {size}px {weight:?} for {ch:?}");
+                }
+            }
+        }
+    }
+}
