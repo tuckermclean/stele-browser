@@ -75,11 +75,19 @@ def load_copy(vendor, dirname):
                 bad.append(p)
         except OSError:
             bad.append(p)
+    for root, _dirs, names in os.walk(d):
+        for n in names:
+            full = os.path.join(root, n)
+            rel = os.path.relpath(full, d).replace(os.sep, "/")
+            if rel != ".cargo-checksum.json" and rel not in files and os.path.isfile(full):
+                bad.append(f"unlisted file {rel}")
     return package, hashlib.sha256(canon.encode()).hexdigest(), bad
 
 
 def read_checksums(path):
     entries = {}
+    if not os.path.isfile(path):
+        emit("FAIL", f"checksums file {path} is missing", 1)
     try:
         with open(path, encoding="utf-8") as f:
             for n, line in enumerate(f, 1):
@@ -181,13 +189,19 @@ def main():
             if e is None:
                 problems.append(f"{name} {version}: git package has no entry in {a.checksums}")
                 continue
+            if e[0] != src:
+                problems.append(f"{name} {version}: source in {a.checksums} ({e[0]}) differs from Cargo.lock ({src})")
+                continue
             expected[d] = ("copy", e[1])
         else:
             problems.append(f"{name} {version}: unsupported source {src}")
     locked_dirs = {f"{p['name']}-{p['version']}" for p in packages}
-    for (name, version), (_src, chk) in entries.items():
+    for (name, version), (esrc, chk) in entries.items():
         d = f"{name}-{version}"
         if d not in locked_dirs:
+            if esrc != REGISTRY:
+                problems.append(f"{name} {version}: source in {a.checksums} ({esrc}) is not {REGISTRY}")
+                continue
             expected[d] = ("copy", chk)
 
     have = set(vendored_dirs(a.vendor))

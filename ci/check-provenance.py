@@ -43,7 +43,7 @@ def elf_section(path, want):
             shentsize, shnum, shstrndx = struct.unpack_from(e + "HHH", hdr, 42)
         else:
             hdr = f.read(36)
-            shoff, = struct.unpack_from(e + "I", hdr, 20)
+            shoff, = struct.unpack_from(e + "I", hdr, 16)
             shentsize, shnum, shstrndx = struct.unpack_from(e + "HHH", hdr, 30)
         if shoff == 0 or shnum == 0:
             return None
@@ -74,6 +74,7 @@ def elf_section(path, want):
 def expected_set(meta_path):
     here = os.path.dirname(os.path.abspath(__file__))
     gen = os.path.join(here, "..", "tools", "gen-attestations.py")
+    sys.dont_write_bytecode = True  # never write tools/__pycache__
     spec = importlib.util.spec_from_file_location("gen_attestations", gen)
     mod = importlib.util.module_from_spec(spec)
     sys.modules["gen_attestations"] = mod  # dataclasses look the module up
