@@ -32,7 +32,9 @@ regression the race finds becomes its own issue.
   - runs `tools/first-paint-race/race.sh` with each input variable unset in turn;
   - lists the files under `tools/first-paint-race/`;
   - reads `docs/evidence/first-paint-race.md` and `docs/evidence/first-paint-race/before.csv`, and
-    recomputes every row of the record's table from the CSV.
+    recomputes every row of the record's `## Before` table from the CSV. It reads only the record's four
+    sections (`## Raced`, `## Machine`, `## Detector check` and `## Before`), and from each only the text
+    up to the next `## ` heading, so a section added later does not change its result.
 - Red target: `cargo test --locked --jobs 2 --test first_paint_race -- --test-threads=2`.
 - The race itself runs locally, in the node's session, and not in CI (D8): CI cannot carry Netscape or
   the ROMs, and each run takes minutes of emulation. Its evidence is the committed record, the CSV and
@@ -40,22 +42,28 @@ regression the race finds becomes its own issue.
 
 ## Changes
 
-1. **Inputs.** Five environment variables give the harness its inputs. The files live outside the
-   repository in `~/.local/share/stele-race/`, and none is committed:
-   - `STELE_RACE_NETSCAPE`: the Netscape tarball;
-   - `STELE_RACE_86BOX`: 86Box;
-   - `STELE_RACE_ROMS`: 86Box's ROM set;
-   - `MONOLITH_ISO`: The Monolith's low-memory CD;
+1. **Inputs.** Six environment variables give the harness its inputs. Each names one file. The files
+   live outside the repository in `~/.local/share/stele-race/`, and none is committed:
+   - `STELE_RACE_NETSCAPE`: the Netscape tarball, downloaded by the session from the Internet Archive;
+   - `STELE_RACE_KIT`: the Netscape kit image that `build-netscape-kit.sh` writes (Change 2);
+   - `STELE_RACE_86BOX`: 86Box 6.0's Linux AppImage, `86Box-Linux-x86_64-b9001.AppImage` from 86Box's
+     `v6.0` release, the version phonolite's bench pins;
+   - `STELE_RACE_ROMS`: the ROM set's release zip, `v6.0.zip` from the `v6.0` tag of 86Box's `roms`
+     repository, as phonolite's bench fetches it. `race.sh` unpacks it into a scratch folder and passes
+     that folder to 86Box's `-R`;
+   - `MONOLITH_ISO`: The Monolith's low-memory CD, `one5.iso` (kernel 6.12.80, with Xfbdev and dwm), the
+     CD that ran Communicator 4.8 in the owner's setup on issue #142. The owner saves it as
+     `~/.local/share/stele-race/one5.iso`. The session neither downloads nor builds an ISO: if that file
+     is not there, it stops and asks the owner;
    - `STELE_RACE_STELE`: the `stele-i486` under test.
 
-   The session may download the Netscape tarball from the Internet Archive, and an 86Box release with its
-   ROM set, into that folder. It saves CI's `stele-i486` artifact from `35e2a98` there first. If that
-   artifact has expired, it rebuilds the binary in CI from that commit, and the record says which of the
-   two it used. Before starting an emulator, `tools/first-paint-race/race.sh` checks that every variable
-   names an existing file. If one does not, it exits non-zero and names the variable. *B08-AC-1, B08-AC-2, B08-AC-6.*
+   The session saves CI's `stele-i486` artifact from `35e2a98` there first. If that artifact has expired,
+   it rebuilds the binary in CI from that commit, and the record says which of the two it used. Before
+   starting an emulator, `tools/first-paint-race/race.sh` checks that every variable names an existing
+   file. If one does not, it exits non-zero and names the variable. *B08-AC-1, B08-AC-2, B08-AC-4, B08-AC-6.*
 2. **The Netscape kit.** `tools/first-paint-race/build-netscape-kit.sh` builds the Netscape runtime kit
-   into a disk image outside the repository, from the `mozwoody` container (`debian/eol:woody`) and the
-   tarball. The kit holds:
+   into a disk image at the path `STELE_RACE_KIT` names, outside the repository, from the `mozwoody`
+   container (`debian/eol:woody`) and the tarball. The kit holds:
    - woody's glibc 2.2.5 with its DNS lookup libraries, the XFree86 4.1 X libraries and
      `libstdc++-libc6.1-1.so.2`;
    - the X locale data, with `XLOCALEDIR` and `XNLSPATH` set;
@@ -65,7 +73,10 @@ regression the race finds becomes its own issue.
    - a ready-made `~/.netscape/{cache,archive}`, with the licence accepted once on the image.
 
    Navigator 4.08 races. If it does not start on this kit, Communicator 4.8 races instead, and the record
-   names the build and the reason. *B08-AC-3, B08-AC-6.*
+   names the build and the reason. Once the licence is accepted, the image is not written again. Netscape
+   writes `~/.netscape` on every start, so before each boot `race.sh` hashes the kit image, writes the
+   hash to the run log, and gives the guest a fresh copy of the image; the original is never attached.
+   Every boot of the race therefore starts from the image whose sha256 the record names. *B08-AC-3, B08-AC-6.*
 3. **The machine.** `tools/first-paint-race/` holds the 86Box machine configuration:
    - an ASUS 486SP3G with an Award BIOS, its CMOS committed as `486sp3g.nvr`;
    - an i486DX2/66 CPU and 32 MB of RAM, with no swap;
@@ -89,37 +100,42 @@ regression the race finds becomes its own issue.
 5. **The detector check.** Before any timed run, the detector is checked against hand-checked captures
    for each browser and each page. Two captures are committed under
    `docs/evidence/first-paint-race/detector-check/`: the frame the detector fired on, which shows the
-   page's first text line, and the frame before it, which does not. *B08-AC-5.*
+   page's first text line, and the frame before it, which does not. Each capture is a PNG cropped to the
+   browser window's page area, without its chrome, and both frames of a pair use the same rectangle.
+   *B08-AC-5.*
 6. **The "before" race.** Four pages: `fixtures/basic.html` (K1's text document),
    `fixtures/kitchen-sink.html`, `fixtures/tables.html` and `fixtures/images.html`. For each page and
    each browser at 32 MB, five cold runs and five warm runs. Stele also gets the same runs at 16 MB if
    The Monolith's low-memory kernel boots at 16 MB. If it does not, the record says so and how it failed.
    Every run is a row of `docs/evidence/first-paint-race/before.csv`. *B08-AC-7.*
-7. **The record.** `docs/evidence/first-paint-race.md` holds:
-   - what was raced: the Stele commit, the binary's sha256 and source, and the Netscape build;
-   - the machine and the harness settings;
-   - the detector check;
-   - the "before" table.
+7. **The record.** `docs/evidence/first-paint-race.md` has four sections, with these headings in this
+   order:
+   - `## Raced`: the Stele commit, the binary's sha256 and source, the Netscape build, and the sha256
+     values of the Netscape tarball and the kit image;
+   - `## Machine`: the machine and the harness settings;
+   - `## Detector check`: the detector check;
+   - `## Before`: the "before" table.
 
-   It reports the numbers and gives no verdict. *B08-AC-4, B08-AC-5, B08-AC-6, B08-AC-8.*
+   It reports the numbers and gives no verdict. B09 keeps its own record in a file of its own and changes
+   nothing in this one. *B08-AC-4, B08-AC-5, B08-AC-6, B08-AC-8.*
 8. **The scope.** The node changes only the files it owns. *B08-AC-9.*
 
 ## Gate
 
-- **B08-AC-1** — `tools/first-paint-race/race.sh` checks its inputs before it starts any emulator. With any one of `STELE_RACE_NETSCAPE`, `STELE_RACE_86BOX`, `STELE_RACE_ROMS`, `MONOLITH_ISO` and `STELE_RACE_STELE` unset, or naming a path that does not exist, it exits non-zero and names that variable on stderr. *Verify:* `cargo test --locked --jobs 2 --test first_paint_race -- --test-threads=2` exits 0.
+- **B08-AC-1** — `tools/first-paint-race/race.sh` checks its inputs before it starts any emulator. With any one of `STELE_RACE_NETSCAPE`, `STELE_RACE_KIT`, `STELE_RACE_86BOX`, `STELE_RACE_ROMS`, `MONOLITH_ISO` and `STELE_RACE_STELE` unset, or naming a path that does not exist, it exits non-zero and names that variable on stderr. *Verify:* `cargo test --locked --jobs 2 --test first_paint_race -- --test-threads=2` exits 0.
 - **B08-AC-2** — `tools/first-paint-race/` carries none of the inputs. Every file in it is UTF-8 text except `486sp3g.nvr`, no file is over 64 KiB, and none is an ELF binary, a tarball, a ROM, a disk image or an ISO. *Verify:* `cargo test --locked --jobs 2 --test first_paint_race -- --test-threads=2` exits 0.
-- **B08-AC-3** — `build-netscape-kit.sh`, run with the `mozwoody` container and the tarball named by `STELE_RACE_NETSCAPE`, builds the kit image. Netscape started from that image in the guest opens `file:///…/basic.html` without stopping at any dialog, and the record names the kit image's sha256. *Verify:* the session's run of the script and a guest capture of the Netscape window showing the page, both recorded in the PR.
-- **B08-AC-4** — The record names the machine: 86Box's version and sha256 and the ROM set's sha256; the board (ASUS 486SP3G), the CPU (i486DX2/66), the RAM (32 MB, no swap) and the video card; the framebuffer mode (800×600×16, or 640×480×16 and why); The Monolith ISO's name and sha256 and the kernel's boot options; and the X server, the window manager, the browsers' window size and the detector's polling interval. *Verify:* `cargo test --locked --jobs 2 --test first_paint_race -- --test-threads=2` exits 0 (each field is present), and the reviewer reads the values.
-- **B08-AC-5** — The record holds the detector check for each browser and each page: the detected time and the two committed captures it names. The frame the detector fired on shows the page's first text line, and the frame before it does not. Every capture the record names exists under `docs/evidence/first-paint-race/detector-check/`. *Verify:* `cargo test --locked --jobs 2 --test first_paint_race -- --test-threads=2` exits 0 (the files exist), and the reviewer opens each pair.
-- **B08-AC-6** — The record names what raced: the Stele commit `35e2a9833fe34ec1373f26a40bce0fba0f080ffd`; the `stele-i486`'s sha256 and where it came from (the CI run of the saved artifact, or the rebuild); the Netscape build (Navigator 4.08, or Communicator 4.8 with the reason 4.08 did not start); and the Netscape tarball's sha256. *Verify:* `cargo test --locked --jobs 2 --test first_paint_race -- --test-threads=2` exits 0 (the commit, two 64-hex sha256 values, and a Netscape build of 4.08, or of 4.8 with a reason).
+- **B08-AC-3** — `build-netscape-kit.sh`, run with the `mozwoody` container and the tarball named by `STELE_RACE_NETSCAPE`, builds the kit image. Netscape started from that image in the guest opens `file:///…/basic.html` without stopping at any dialog, and the record's `## Raced` section names the kit image's sha256. *Verify:* the session's run of the script and a guest capture of the Netscape window showing the page, both recorded in the PR.
+- **B08-AC-4** — The record's `## Machine` section names the machine: 86Box's version (6.0) and the AppImage's sha256 and the ROM zip's name and sha256; the board (ASUS 486SP3G), the CPU (i486DX2/66), the RAM (32 MB, no swap) and the video card; the framebuffer mode (800×600×16, or 640×480×16 and why); The Monolith ISO's name and sha256 and the kernel's boot options; and the X server, the window manager, the browsers' window size and the detector's polling interval. *Verify:* `cargo test --locked --jobs 2 --test first_paint_race -- --test-threads=2` exits 0 (each field is present), and the reviewer reads the values.
+- **B08-AC-5** — The record's `## Detector check` section holds the detector check for each browser and each page: the detected time and the two committed captures it names. Each capture is cropped to the page area. The frame the detector fired on shows the page's first text line, and the frame before it does not. Every capture that section names exists under `docs/evidence/first-paint-race/detector-check/`. *Verify:* `cargo test --locked --jobs 2 --test first_paint_race -- --test-threads=2` exits 0 (the files exist), and the reviewer opens each pair.
+- **B08-AC-6** — The record's `## Raced` section names what raced: the Stele commit `35e2a9833fe34ec1373f26a40bce0fba0f080ffd`; the `stele-i486`'s sha256 and where it came from (the CI run of the saved artifact, or the rebuild); the Netscape build (Navigator 4.08, or Communicator 4.8 with the reason 4.08 did not start); and the sha256 values of the Netscape tarball and the kit image. *Verify:* `cargo test --locked --jobs 2 --test first_paint_race -- --test-threads=2` exits 0 (the commit, three 64-hex sha256 values, and a Netscape build of 4.08, or of 4.8 with a reason).
 - **B08-AC-7** — `docs/evidence/first-paint-race/before.csv` has a header row and one row per run, with the columns `page,browser,ram_mb,start,run,ms`. At 32 MB it has, for each of the four pages and both browsers, five `cold` runs and five `warm` runs. For Stele at 16 MB it has either five cold and five warm runs for each page, or no rows, in which case the record states that the 16 MB kernel did not boot. *Verify:* `cargo test --locked --jobs 2 --test first_paint_race -- --test-threads=2` exits 0.
-- **B08-AC-8** — The record's "before" table has one row for each page, browser, RAM size and start (cold or warm) in the CSV. Each row gives the median, the minimum, the maximum and the number of runs in milliseconds, and each value equals the one recomputed from `before.csv`. The record gives no verdict on K1's target or on which browser won. *Verify:* `cargo test --locked --jobs 2 --test first_paint_race -- --test-threads=2` exits 0, and the reviewer reads the record for a verdict.
+- **B08-AC-8** — The record has the sections `## Raced`, `## Machine`, `## Detector check` and `## Before`, in that order, and the test reads only those four. The `## Before` table has one row for each page, browser, RAM size and start (cold or warm) in the CSV. Each row gives the median, the minimum, the maximum and the number of runs in milliseconds, and each value equals the one recomputed from `before.csv`. The record gives no verdict on K1's target or on which browser won. *Verify:* `cargo test --locked --jobs 2 --test first_paint_race -- --test-threads=2` exits 0, and the reviewer reads the record for a verdict.
 - **B08-AC-9** — The node changes no file outside its **Owns** line. Nothing under `src/`, `Cargo.toml`, `Cargo.lock`, `accept.sh`, `.github/`, `fixtures/` or `goldens/` changes. *Verify:* `git diff --stat origin/main...HEAD` lists only owned paths.
 
 ## Risks
 
-- **The "before" binary expires.** CI's `stele-i486` from `35e2a98` was built in runs 46691912925 and
-  46691912933 on 2026-12-01. `m0-acceptance.yml` sets no `retention-days`, so the artifact lasts about
+- **The "before" binary expires.** CI's `stele-i486` from `35e2a98` was built in `m0-acceptance` run
+  46691912925 on 2026-12-01. `m0-acceptance.yml` sets no `retention-days`, so the artifact lasts about
   90 days, to about 2027-03-01. Save it first. A rebuild from the commit relies on the pinned toolchain
   for reproducibility, and its sha256 may differ from the artifact's, so the record says which binary
   raced.
@@ -136,6 +152,8 @@ regression the race finds becomes its own issue.
 - **CI checks only the record's consistency.** The gate's test proves the record matches its CSV and
   names its inputs; it does not prove the timings. The reviewer relies on the captures and the session's
   log.
+- **The ISO is the owner's.** No release of The Monolith is the low-memory CD yet, so the owner provides
+  `one5.iso`, and the session stops and asks if it is missing (Change 1).
 - **Licences.** Netscape, the 86Box ROMs and the ISO stay outside the repository. Only the CMOS file
   `486sp3g.nvr` is committed, as phonolite does.
 - **Size:** no change to `stele-i486`.

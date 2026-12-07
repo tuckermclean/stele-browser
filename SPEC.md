@@ -166,8 +166,11 @@ headings:
     instead, with the reason recorded.
   - **Inputs.** The inputs that are not free software, and the "before" binary, are kept in
     `~/.local/share/stele-race/` and passed as environment variables. None is committed, and the record gives
-    each one's sha256.
-  - **Emulator.** 86Box, set up like phonolite's bench: an ASUS 486SP3G with its CMOS committed as an `.nvr`,
+    each one's sha256. The Monolith ISO is the low-memory CD from the owner's setup (`one5.iso`), saved there
+    by the owner. The Netscape kit image is never attached itself: each boot gets a fresh copy, so its sha256
+    holds across runs.
+  - **Emulator.** 86Box 6.0 with the `v6.0` ROM set as its release zip, the versions phonolite pins, set up
+    like phonolite's bench: an ASUS 486SP3G with its CMOS committed as an `.nvr`,
     under Xvfb, with an i486DX2/66 CPU. The video card gives 800×600×16 through a VBE 2.0 linear framebuffer,
     or else both browsers race at 640×480×16 and the record says why.
   - **Memory.** Both browsers race at 32 MB with no swap. Stele gets a 16 MB row too if the low-memory
@@ -176,7 +179,8 @@ headings:
     URLs, with five cold and five warm runs each.
   - **Detection.** One in-guest detector serves both browsers, checked against hand-checked captures
     before any timed run.
-  - **The record** gives the median and the spread, and no verdict on K1.
+  - **The records.** B08 and B09 each keep their own record, with fixed section headings. Each gives the
+    median and the spread, and no verdict on K1.
 
   Rejected: racing at 24 MB or 16 MB with swap (mostly a timing of the emulated disk); QEMU (not
   timing-faithful); one node that waits for the whole migration.

@@ -437,5 +437,5 @@ nodes:
     name: first-paint-race-after
     deps: [B08, H07, R10]
     track: build
-    owns: ["docs/evidence/first-paint-race/after.csv", "docs/evidence/first-paint-race/detector-check-after/", "tests/first_paint_race_after.rs"]
-    summary: "Once the protolith migration has merged, B08's harness races the build after it on the same pages, machine profile and Netscape build, and the record compares the two runs."
+    owns: ["docs/evidence/first-paint-race-after.md", "docs/evidence/first-paint-race/after.csv", "docs/evidence/first-paint-race/detector-check-after/", "tests/first_paint_race_after.rs"]
+    summary: "Once the protolith migration has merged, B08's harness races the build after it on the same pages, machine profile and Netscape build, and a record of its own compares the two runs."
