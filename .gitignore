@@ -13,5 +13,6 @@
 /.env
 /.cargo/registry/
 
-# NOTE: vendor/ is intentionally NOT ignored — vendored crates are committed
-# for the network-free, attested build (charter C8/C11).
+# vendor/ is produced at build time by ci/vendor.sh (D77) and never committed;
+# only ci/vendor-checksums.txt is, for the packages Cargo.lock does not checksum.
+/vendor/

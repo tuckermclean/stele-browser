@@ -20,17 +20,29 @@
 #                            diff instead runs from the `build` job (which
 #                            already carries the pinned toolchain) via this
 #                            flag. `--bless` composes with it.
+#   ./accept.sh --attest-only run ONLY the three A6 attestation checks (vendor,
+#                            provenance, audit); ACCEPT/REJECT (--attest-only).
+#                            For CI's `build` job, after the i486 build.
 #
 # The i486 binary (A1/A4) is expected pre-built at:
 #   target/i486-monolith-linux-musl/release/stele
 # Build it with the canonical pipeline (inside the monolith-builder image;
 # the unwind shim in RUSTFLAGS below is the CI/local linker workaround —
-# see the "Build i486 release binary" CI step for its full derivation):
+# see the "Build i486 release binary" CI step for its full derivation).
+# The build reads only the vendored, checksum-verified tree and is made by
+# cargo-auditable, so the binary carries its dependency list (.dep-v0):
+#   ci/vendor.sh                      # vendor/ + vendor/cargo-config.toml
+#   STELE_BOOTSTRAP_AUDIT_TOOLS=1 ci/ensure-audit-tools.sh
 #   export RUSTFLAGS="-L /tmp/unwindshim -Zunstable-options -Cpanic=immediate-abort"
-#   cargo build --release \
+#   RUSTC="$PWD/ci/rustc-unstable-options.sh" cargo auditable build --release \
+#     --offline --locked --config vendor/cargo-config.toml \
 #     --target targets/i486-monolith-linux-musl.json \
 #     -Zbuild-std=std,panic_abort \
 #     -Zjson-target-spec   # this nightly gates .json target specs behind it
+# ci/rustc-unstable-options.sh adds -Zunstable-options to cargo-auditable's own
+# `rustc --print=cfg --target=<json>` query (set STELE_REAL_RUSTC to pick the
+# real rustc). `./accept.sh --attest-only` then runs the three A6 attestation
+# checks against that build.
 # -Cpanic=immediate-abort (packet size-squeeze-floppy) drops std's formatted-
 # panic-message machinery from the release binary — panic=abort never
 # unwinds to read that message anyway, so this is pure fat-trim, not a
@@ -65,10 +77,12 @@ SPEED_WALLCLOCK_BUDGET_MS="${SPEED_WALLCLOCK_BUDGET_MS:-150}"  # A5z: < 150ms ho
 
 BLESS=0
 TTY_ONLY=0
+ATTEST_ONLY=0
 for arg in "$@"; do
   case "$arg" in
     --bless) BLESS=1 ;;
     --tty-only) TTY_ONLY=1 ;;
+    --attest-only) ATTEST_ONLY=1 ;;
   esac
 done
 
@@ -87,10 +101,73 @@ find_qemu() {
   return 1
 }
 
-if [ "$TTY_ONLY" = 1 ]; then
+if [ "$ATTEST_ONLY" = 1 ]; then
+  echo "== Stele acceptance — A6 attestation only =="
+elif [ "$TTY_ONLY" = 1 ]; then
   echo "== Stele acceptance — A3 tty-golden only (host, pinned toolchain) =="
 else
   echo "== Stele acceptance (M0 skeleton) =="
+fi
+
+# The three A6 attestation checks, shared by the full run and --attest-only.
+# A6 attestation ceremony (D77): vendor tree, binary provenance, advisory audit.
+# Each check is a ci/check-*.py script that prints ONE `PASS|FAIL|PENDING <label>:
+# ...` line and exits 0 / 1 / 3; here that line goes through pass / bad / pend
+# under the script's own label. An absent artifact (no vendor/, no binary) or an
+# absent tool (no python3 -> 127, no cargo, no cargo-audit -> the script's own
+# exit 3) is PENDING, judged from the exit codes, never from `command -v`; any
+# other exit is a crashed check and FAILs.
+a6_report() {  # a6_report <label> <exit code> <script output>
+  local label="$1" rc="$2" line="${3%%$'\n'*}"
+  line="${line#PASS }"; line="${line#FAIL }"; line="${line#PENDING }"
+  case "$line" in "$label:"*) ;; *) line="" ;; esac
+  case "$rc" in
+    0) pass "${line:-$label: ok}" ;;
+    1) bad  "${line:-$label: failed}" ;;
+    3|126|127) pend "${line:-$label: not run (exit $rc) — python3 or ci/ script unavailable}" ;;
+    *) bad  "$label: check exited unexpectedly (exit $rc)${line:+ — $line}" ;;
+  esac
+}
+a6_attestation() {
+  vendor_out=$(python3 -I ci/check-vendor.py --lock Cargo.lock --vendor vendor \
+    --checksums ci/vendor-checksums.txt 2>/dev/null) && vendor_rc=0 || vendor_rc=$?
+  a6_report "A6 vendor" "$vendor_rc" "$vendor_out"
+
+  if [ ! -f "$BIN" ]; then
+    pend "A6 provenance: no binary at $BIN — build it first"
+  else
+    meta_json=$(mktemp)
+    # B07-AC-6: read the vendored tree (not the registry) when it has been vendored.
+    meta_cfg=()
+    [ -f vendor/cargo-config.toml ] && meta_cfg=(--config vendor/cargo-config.toml)
+    if cargo metadata --format-version=1 "${meta_cfg[@]}" -Zjson-target-spec \
+         --filter-platform "targets/${TARGET_STEM}.json" --offline --locked \
+         >"$meta_json" 2>/dev/null; then
+      prov_out=$(python3 -I ci/check-provenance.py --bin "$BIN" --metadata "$meta_json" 2>/dev/null) \
+        && prov_rc=0 || prov_rc=$?
+      a6_report "A6 provenance" "$prov_rc" "$prov_out"
+    else
+      pend "A6 provenance: cargo metadata unavailable (no cargo, or offline without a populated registry)"
+    fi
+    rm -f "$meta_json"
+  fi
+
+  audit_out=$(python3 -I ci/check-audit.py --lock Cargo.lock \
+    --db-url https://github.com/rustsec/advisory-db.git \
+    --cache "${A6_AUDIT_CACHE:-${TMPDIR:-/tmp}/stele-a6-audit}" 2>/dev/null) && audit_rc=0 || audit_rc=$?
+  a6_report "A6 audit" "$audit_rc" "$audit_out"
+}
+
+if [ "$ATTEST_ONLY" = 1 ]; then
+  a6_attestation
+  echo "===================================="
+  if [ "$fail" = 0 ]; then
+    echo "ACCEPT (--attest-only)"
+    exit 0
+  else
+    echo "REJECT (--attest-only)"
+    exit 1
+  fi
 fi
 
 # ---------------------------------------------------------------------------
@@ -1620,6 +1697,7 @@ if [ -x ci/ensure-audit-tools.sh ]; then
 else
   pend "A6 audit tooling: ci/ensure-audit-tools.sh missing or not executable"
 fi
+a6_attestation
 pend "A7: JOURNAL/DECISIONS/REPORT current for the operator — M6"
 
 echo "===================================="
