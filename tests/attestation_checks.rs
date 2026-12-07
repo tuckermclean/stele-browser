@@ -262,3 +262,677 @@ fn b02_ac11_audit_tooling_alone_never_rejects_the_run() {
     }
     assert!(codes.windows(2).all(|w| w[0] == w[1]), "B02-AC-11: exit codes differ: {codes:?}");
 }
+
+// ===========================================================================
+// B07-AC-1 .. B07-AC-5: the three standalone attestation checks.
+//
+// Each check is a Python 3 script under `ci/`, run here as
+// `python3 -I ci/<script> <args>` from a scratch directory, with a PATH of
+// scratch symlinks (and stubs). accept.sh runs the same scripts on the real
+// paths. THE INTERFACE (the tests define it; build to it):
+//
+// Output, all three scripts (B07-AC-5): exactly ONE line on stdout (stderr is
+// scanned too) that, once `\x1b[[0-9;]*m` is stripped, starts with `PASS `,
+// `FAIL ` or `PENDING `, followed by the script's own label and a colon:
+//   `PASS A6 vendor: ...`   `FAIL A6 provenance: ...`   `PENDING A6 audit: ...`
+// A FAIL line names the part that failed (package name, section). Any detail
+// lines must not begin with PASS, FAIL or PENDING. Exit code: 0 PASS, 1 FAIL,
+// 3 PENDING.
+//
+// 1. ci/check-vendor.py --lock <Cargo.lock> --vendor <dir> --checksums <file>
+//    Label `A6 vendor`. <dir> is `cargo vendor --versioned-dirs` output
+//    (`<name>-<version>/.cargo-checksum.json`). A <dir> that does not exist
+//    is PENDING (artifact absent). Otherwise, for each [[package]] of the lock:
+//      - no `source` and name != stele: FAIL naming it (path dependency);
+//      - `registry+` source with a `checksum`: the vendored dir must exist and
+//        its `.cargo-checksum.json` `package` must equal the lock checksum;
+//      - a `git+` source: passes only as `git+URL?rev=<40 hex>#<the same 40
+//        hex>` (`?branch=`, `?tag=`, a short rev, a rev/fragment mismatch
+//        FAIL naming the package), and then needs a checksums-file entry
+//        whose checksum equals the vendored copy's;
+//      - any other package without a lock checksum fails.
+//    The checksums file: `#` comment lines and lines of four whitespace
+//    separated fields `<name> <version> <source> <checksum>`. Entries not in
+//    the lock (the -Zbuild-std std crates) are vendored extras that are
+//    accounted for; their vendored copy must match too. The checksum of a
+//    vendored copy is SHA-256 (lowercase hex) of the text made of one line
+//    `<sha256 of file>  <path>\n` for each entry of the `files` map of its
+//    `.cargo-checksum.json`, sorted by path. A vendored dir for a package in
+//    neither the lock nor the checksums file (extra), a locked package
+//    without a vendored dir (missing) and any mismatch FAIL naming the crate.
+//
+// 2. ci/check-provenance.py --bin <elf> --metadata <cargo-metadata.json>
+//    Label `A6 provenance`. <cargo-metadata.json> is `cargo metadata
+//    --format-version=1 -Zjson-target-spec --filter-platform <i486 json>`
+//    output; the expected package set is tools/gen-attestations.py's
+//    walk_runtime_graph over it (normal edges from the root, proc-macros are
+//    leaves and dropped, root dropped), as (name, version) pairs. The ELF's
+//    `.dep-v0` section is zlib-compressed cargo-auditable JSON; its set is
+//    the packages without `"root": true` and without `"kind": "build"`.
+//    No section (or a section that is not zlib JSON) FAILs naming `.dep-v0`;
+//    a differing set FAILs naming a package that differs. The binary is only
+//    read: its bytes and mtime are unchanged after every run.
+//
+// 3. ci/check-audit.py --lock <Cargo.lock> --db-url <git url or path>
+//    --cache <dir>
+//    Label `A6 audit`. Fetches the db with git into `<cache>/advisory-db`
+//    (clone, or update); failure to fetch is PENDING. Runs
+//    `cargo audit --file <lock> --db <that dir> --no-fetch` (spaced form),
+//    found through PATH. `cargo` absent, or exit 101 with "no such command",
+//    is PENDING. Exit 0 is PASS and the PASS line contains the db's full
+//    `git rev-parse HEAD`; exit 1 is FAIL, naming the crate(s) cargo-audit
+//    reported (`Crate: <name>` lines); a warning-only advisory (cargo-audit
+//    exit 0) is not a FAIL.
+//
+// accept.sh runs the three in a full run, under the same labels, and prints
+// its own status line (PASS / FAIL / `····` pending) per label.
+// ===========================================================================
+
+use std::ffi::OsStr;
+use std::process::Stdio;
+use std::time::{Duration, SystemTime};
+
+const SHA40: &str = "b95c26d6453ee53b01caf8d1acebc2d65a07a7c8";
+const REG: &str = "registry+https://github.com/rust-lang/crates.io-index";
+
+struct Out {
+    lines: Vec<String>,
+    code: i32,
+}
+
+impl Out {
+    fn status(&self) -> Vec<&String> {
+        self.lines
+            .iter()
+            .filter(|l| l.starts_with("PASS ") || l.starts_with("FAIL ") || l.starts_with("PENDING "))
+            .collect()
+    }
+
+    /// Exactly one status line, of `kind`, under `A6 <label>:`; returns it.
+    fn expect(&self, kind: &str, label: &str, code: i32, ctx: &str) -> String {
+        let st = self.status();
+        assert_eq!(st.len(), 1, "{ctx}: want exactly one status line, got {:?} (all: {:#?})", st, self.lines);
+        let want = format!("{kind} A6 {label}:");
+        assert!(st[0].starts_with(&want), "{ctx}: want a line starting {want:?}, got {:?} (all: {:#?})", st[0], self.lines);
+        assert_eq!(self.code, code, "{ctx}: exit code (all: {:#?})", self.lines);
+        st[0].clone()
+    }
+}
+
+struct Work {
+    root: PathBuf,
+    bin: PathBuf,
+}
+
+impl Work {
+    fn new(name: &str, tools: &[&str]) -> Work {
+        let root = std::env::temp_dir()
+            .join("B07")
+            .join(format!("{}-{}", name, std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let bin = root.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        for t in tools {
+            if let Some(p) = sys_tool(t) {
+                let _ = symlink(p, bin.join(t));
+            }
+        }
+        Work { root, bin }
+    }
+
+    fn script(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("ci").join(name)
+    }
+
+    /// Run `python3 -I ci/<script> args` with PATH = the scratch bin dir.
+    fn run(&self, script: &str, args: &[&OsStr]) -> Out {
+        let out = Command::new(sys_tool("python3").expect("python3"))
+            .arg("-I")
+            .arg(Work::script(script))
+            .args(args)
+            .current_dir(&self.root)
+            .env_clear()
+            .env("PATH", &self.bin)
+            .env("HOME", &self.root)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let mut text = strip_colour(&String::from_utf8_lossy(&out.stdout));
+        text.push('\n');
+        text.push_str(&strip_colour(&String::from_utf8_lossy(&out.stderr)));
+        Out {
+            lines: text.lines().map(|l| l.to_string()).collect(),
+            code: out.status.code().unwrap_or(-1),
+        }
+    }
+}
+
+impl Drop for Work {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+fn os(s: &str) -> &OsStr {
+    OsStr::new(s)
+}
+
+fn run_tool(tool: &str, args: &[&OsStr], cwd: &Path, stdin: Option<&str>) -> String {
+    use std::io::Write;
+    let mut c = Command::new(sys_tool(tool).unwrap_or_else(|| panic!("no {tool}")))
+        .args(args)
+        .current_dir(cwd)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    if let Some(s) = stdin {
+        c.stdin.take().unwrap().write_all(s.as_bytes()).unwrap();
+    } else {
+        drop(c.stdin.take());
+    }
+    let o = c.wait_with_output().unwrap();
+    assert!(o.status.success(), "{tool} {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    String::from_utf8_lossy(&o.stdout).trim().to_string()
+}
+
+fn sha256(text: &str) -> String {
+    let o = run_tool("sha256sum", &[], Path::new("/"), Some(text));
+    o.split_whitespace().next().unwrap().to_string()
+}
+
+// ---------------------------------------------------------------------------
+// vendor check fixtures
+
+/// Write a vendored crate `<vendor>/<dirname>` with the given files; returns
+/// the copy checksum (see the interface above). `package` is the registry
+/// checksum or None (`null`, as cargo vendor writes for git/path sources).
+fn vendor_crate(vendor: &Path, dirname: &str, files: &[(&str, &str)], package: Option<&str>) -> String {
+    let dir = vendor.join(dirname);
+    fs::create_dir_all(&dir).unwrap();
+    let mut sorted: Vec<_> = files.to_vec();
+    sorted.sort();
+    let mut json = String::new();
+    let mut canon = String::new();
+    for (i, (p, c)) in sorted.iter().enumerate() {
+        fs::write(dir.join(p), c).unwrap();
+        let h = sha256(c);
+        if i > 0 {
+            json.push(',');
+        }
+        json.push_str(&format!("\"{p}\":\"{h}\""));
+        canon.push_str(&format!("{h}  {p}\n"));
+    }
+    let pkg = package.map_or("null".to_string(), |p| format!("\"{p}\""));
+    fs::write(
+        dir.join(".cargo-checksum.json"),
+        format!("{{\"files\":{{{json}}},\"package\":{pkg}}}"),
+    )
+    .unwrap();
+    sha256(&canon)
+}
+
+const REG_SUM: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+struct VendorFx {
+    w: Work,
+    lock: PathBuf,
+    vendor: PathBuf,
+    sums: PathBuf,
+    git_sum: String,
+    std_sum: String,
+}
+
+fn git_source(suffix: &str, frag: &str) -> String {
+    format!("git+https://github.com/tuckermclean/protolith{suffix}#{frag}")
+}
+
+fn lock_text(git_src: &str, extra: &str) -> String {
+    format!(
+        "# This file is automatically @generated by Cargo.\nversion = 4\n\n\
+[[package]]\nname = \"protolith\"\nversion = \"0.1.0\"\nsource = \"{git_src}\"\n\n\
+[[package]]\nname = \"regcrate\"\nversion = \"1.0.0\"\nsource = \"{REG}\"\nchecksum = \"{REG_SUM}\"\n\n\
+[[package]]\nname = \"stele\"\nversion = \"0.1.0\"\ndependencies = [\n \"protolith\",\n \"regcrate\",\n]\n{extra}"
+    )
+}
+
+impl VendorFx {
+    fn new(name: &str) -> VendorFx {
+        let w = Work::new(name, &["sh", "cat", "sha256sum", "git"]);
+        let vendor = w.root.join("vendor");
+        fs::create_dir_all(&vendor).unwrap();
+        let lock = w.root.join("Cargo.lock");
+        fs::write(&lock, lock_text(&git_source(&format!("?rev={SHA40}"), SHA40), "")).unwrap();
+        vendor_crate(&vendor, "regcrate-1.0.0", &[("src_lib.rs", "pub fn r() {}\n")], Some(REG_SUM));
+        let git_sum = vendor_crate(
+            &vendor,
+            "protolith-0.1.0",
+            &[("lib.rs", "pub fn p() {}\n"), ("Cargo.toml", "[package]\n")],
+            None,
+        );
+        let std_sum = vendor_crate(&vendor, "stdcrate-0.2.0", &[("lib.rs", "pub fn s() {}\n")], Some("std-registry-sum"));
+        let sums = w.root.join("vendor-checksums.txt");
+        let fx = VendorFx { w, lock, vendor, sums, git_sum, std_sum };
+        fx.write_sums(&fx.git_sum.clone(), &fx.std_sum.clone());
+        fx
+    }
+
+    fn write_sums(&self, git: &str, std: &str) {
+        fs::write(
+            &self.sums,
+            format!(
+                "# name version source checksum\n\
+protolith 0.1.0 {} {git}\n\
+stdcrate 0.2.0 {REG} {std}\n",
+                git_source(&format!("?rev={SHA40}"), SHA40)
+            ),
+        )
+        .unwrap();
+    }
+
+    fn check(&self) -> Out {
+        self.w.run(
+            "check-vendor.py",
+            &[os("--lock"), self.lock.as_os_str(), os("--vendor"), self.vendor.as_os_str(), os("--checksums"), self.sums.as_os_str()],
+        )
+    }
+
+    fn expect_fail(&self, part: &str, ctx: &str) {
+        let out = self.check();
+        let line = out.expect("FAIL", "vendor", 1, ctx);
+        assert!(line.contains(part), "{ctx}: the FAIL line must name {part:?}: {line:?}");
+    }
+}
+
+#[test]
+fn b07_ac1_vendor_check_passes_on_a_matching_tree() {
+    let fx = VendorFx::new("ac1-pass");
+    fx.check().expect("PASS", "vendor", 0, "B07-AC-1");
+}
+
+#[test]
+fn b07_ac1_vendor_check_fails_when_a_crate_checksum_differs() {
+    let fx = VendorFx::new("ac1-sum");
+    fs::write(
+        fx.vendor.join("regcrate-1.0.0/.cargo-checksum.json"),
+        "{\"files\":{},\"package\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}",
+    )
+    .unwrap();
+    fx.expect_fail("regcrate", "B07-AC-1 registry checksum differs");
+}
+
+#[test]
+fn b07_ac1_vendor_check_fails_when_a_std_crate_differs_from_the_committed_checksum() {
+    let fx = VendorFx::new("ac1-std");
+    fx.write_sums(&fx.git_sum.clone(), &"0".repeat(64));
+    fx.expect_fail("stdcrate", "B07-AC-1 std crate differs from ci/vendor-checksums.txt");
+}
+
+#[test]
+fn b07_ac1_vendor_check_fails_when_a_locked_crate_is_missing() {
+    let fx = VendorFx::new("ac1-missing");
+    fs::remove_dir_all(fx.vendor.join("regcrate-1.0.0")).unwrap();
+    fx.expect_fail("regcrate", "B07-AC-1 locked crate missing");
+}
+
+#[test]
+fn b07_ac1_vendor_check_fails_when_the_vendor_tree_holds_an_extra_crate() {
+    let fx = VendorFx::new("ac1-extra");
+    vendor_crate(&fx.vendor, "extracrate-9.9.9", &[("lib.rs", "")], Some(REG_SUM));
+    fx.expect_fail("extracrate", "B07-AC-1 extra vendored crate");
+}
+
+#[test]
+fn b07_ac1_vendor_check_fails_on_a_path_dependency_other_than_stele() {
+    let fx = VendorFx::new("ac1-path");
+    let mut lock = fs::read_to_string(&fx.lock).unwrap();
+    lock.push_str("\n[[package]]\nname = \"localdep\"\nversion = \"0.1.0\"\n");
+    fs::write(&fx.lock, lock).unwrap();
+    fx.expect_fail("localdep", "B07-AC-1 path dependency");
+}
+
+#[test]
+fn b07_ac1_vendor_check_is_pending_without_a_vendor_tree() {
+    let fx = VendorFx::new("ac1-novendor");
+    fs::remove_dir_all(&fx.vendor).unwrap();
+    fx.check().expect("PENDING", "vendor", 3, "B07-AC-1 no vendor dir");
+}
+
+#[test]
+fn b07_ac2_git_package_passes_with_a_full_rev_and_a_matching_copy() {
+    let fx = VendorFx::new("ac2-pass");
+    let line = fx.check().expect("PASS", "vendor", 0, "B07-AC-2");
+    assert!(line.starts_with("PASS A6 vendor:"), "{line}");
+}
+
+#[test]
+fn b07_ac2_git_package_fails_with_a_branch_tag_short_or_mismatched_rev() {
+    for (n, src) in [
+        ("branch", git_source("?branch=main", SHA40)),
+        ("tag", git_source("?tag=v0.1.0", SHA40)),
+        ("short", git_source("?rev=b95c26d", SHA40)),
+        ("short-both", git_source("?rev=b95c26d", "b95c26d")),
+        ("bare", git_source("", SHA40)),
+        ("mismatch", git_source(&format!("?rev={SHA40}"), "0000000000000000000000000000000000000000")),
+    ] {
+        let fx = VendorFx::new(&format!("ac2-{n}"));
+        fs::write(&fx.lock, lock_text(&src, "")).unwrap();
+        fx.expect_fail("protolith", &format!("B07-AC-2 git source {n}"));
+    }
+}
+
+#[test]
+fn b07_ac2_git_package_fails_when_the_vendored_copy_differs() {
+    // the copy changed (file and its files-map entry), the committed checksum did not
+    let fx = VendorFx::new("ac2-copy");
+    vendor_crate(&fx.vendor, "protolith-0.1.0", &[("lib.rs", "pub fn evil() {}\n"), ("Cargo.toml", "[package]\n")], None);
+    fx.expect_fail("protolith", "B07-AC-2 vendored copy differs");
+}
+
+#[test]
+fn b07_ac2_git_package_fails_when_the_committed_checksum_differs() {
+    let fx = VendorFx::new("ac2-sum");
+    fx.write_sums(&"f".repeat(64), &fx.std_sum.clone());
+    fx.expect_fail("protolith", "B07-AC-2 committed checksum differs");
+}
+
+// ---------------------------------------------------------------------------
+// provenance check fixtures
+
+const META: &str = r#"{
+ "packages": [
+  {"id":"stele","name":"stele","version":"0.1.0","source":null,"targets":[{"crate_types":["bin"]}]},
+  {"id":"alpha","name":"alpha","version":"1.0.0","source":"registry+https://github.com/rust-lang/crates.io-index","targets":[{"crate_types":["lib"]}]},
+  {"id":"beta","name":"beta","version":"2.0.0","source":"git+https://example.invalid/beta?rev=x#x","targets":[{"crate_types":["lib"]}]},
+  {"id":"pm","name":"pm","version":"0.1.0","source":"registry+https://github.com/rust-lang/crates.io-index","targets":[{"crate_types":["proc-macro"]}]},
+  {"id":"pmdep","name":"pmdep","version":"0.2.0","source":"registry+https://github.com/rust-lang/crates.io-index","targets":[{"crate_types":["lib"]}]},
+  {"id":"bdep","name":"bdep","version":"0.3.0","source":"registry+https://github.com/rust-lang/crates.io-index","targets":[{"crate_types":["lib"]}]},
+  {"id":"winonly","name":"winonly","version":"0.4.0","source":"registry+https://github.com/rust-lang/crates.io-index","targets":[{"crate_types":["lib"]}]}
+ ],
+ "resolve": {"root":"stele","nodes":[
+  {"id":"stele","deps":[
+    {"pkg":"alpha","dep_kinds":[{"kind":null}]},
+    {"pkg":"beta","dep_kinds":[{"kind":null}]},
+    {"pkg":"pm","dep_kinds":[{"kind":null}]},
+    {"pkg":"bdep","dep_kinds":[{"kind":"build"}]}]},
+  {"id":"alpha","deps":[]},{"id":"beta","deps":[]},
+  {"id":"pm","deps":[{"pkg":"pmdep","dep_kinds":[{"kind":null}]}]},
+  {"id":"pmdep","deps":[]},{"id":"bdep","deps":[]},{"id":"winonly","deps":[]}
+ ]}
+}"#;
+
+fn dep_json(pkgs: &[(&str, &str, &str, &str)]) -> String {
+    // (name, version, source, extra json fields)
+    let items: Vec<String> = pkgs
+        .iter()
+        .map(|(n, v, s, x)| format!("{{\"name\":\"{n}\",\"version\":\"{v}\",\"source\":\"{s}\"{x}}}"))
+        .collect();
+    format!("{{\"packages\":[{}]}}", items.join(","))
+}
+
+const GOOD: &[(&str, &str, &str, &str)] = &[
+    ("stele", "0.1.0", "local", ",\"root\":true"),
+    ("alpha", "1.0.0", "crates.io", ",\"dependencies\":[]"),
+    ("beta", "2.0.0", "git", ""),
+    ("pm", "0.1.0", "crates.io", ",\"kind\":\"build\""),
+    ("bdep", "0.3.0", "crates.io", ",\"kind\":\"build\""),
+];
+
+struct ProvFx {
+    w: Work,
+    meta: PathBuf,
+}
+
+impl ProvFx {
+    fn new(name: &str) -> ProvFx {
+        let w = Work::new(name, &["sh", "cat", "objcopy", "readelf", "cmp", "dd", "grep", "head", "od", "tr"]);
+        let meta = w.root.join("metadata.json");
+        fs::write(&meta, META).unwrap();
+        ProvFx { w, meta }
+    }
+
+    /// A copy of a real ELF, with a `.dep-v0` section holding the
+    /// zlib-compressed `json` when given; mtime pinned to the past.
+    fn elf(&self, name: &str, json: Option<&str>) -> PathBuf {
+        let p = self.w.root.join(name);
+        fs::copy(sys_tool("true").unwrap(), &p).unwrap();
+        if let Some(j) = json {
+            let raw = self.w.root.join(format!("{name}.json"));
+            let z = self.w.root.join(format!("{name}.z"));
+            fs::write(&raw, j).unwrap();
+            run_tool(
+                "python3",
+                &[
+                    os("-c"),
+                    os("import sys,zlib;open(sys.argv[2],'wb').write(zlib.compress(open(sys.argv[1],'rb').read()))"),
+                    raw.as_os_str(),
+                    z.as_os_str(),
+                ],
+                &self.w.root,
+                None,
+            );
+            run_tool(
+                "objcopy",
+                &[os("--add-section"), OsStr::new(&format!(".dep-v0={}", z.display())), p.as_os_str()],
+                &self.w.root,
+                None,
+            );
+        }
+        let f = fs::OpenOptions::new().write(true).open(&p).unwrap();
+        f.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000)).unwrap();
+        p
+    }
+
+    /// Run the check and assert the binary's bytes and mtime did not move.
+    fn check(&self, elf: &Path) -> Out {
+        let bytes = fs::read(elf).unwrap();
+        let mtime = fs::metadata(elf).unwrap().modified().unwrap();
+        let out = self.w.run("check-provenance.py", &[os("--bin"), elf.as_os_str(), os("--metadata"), self.meta.as_os_str()]);
+        assert_eq!(fs::read(elf).unwrap(), bytes, "B07-AC-3: the binary's bytes changed");
+        assert_eq!(fs::metadata(elf).unwrap().modified().unwrap(), mtime, "B07-AC-3: the binary's mtime changed");
+        out
+    }
+}
+
+#[test]
+fn b07_ac3_provenance_passes_on_a_matching_section_and_leaves_the_binary_alone() {
+    let fx = ProvFx::new("ac3-pass");
+    let elf = fx.elf("good", Some(&dep_json(GOOD)));
+    fx.check(&elf).expect("PASS", "provenance", 0, "B07-AC-3 matching");
+}
+
+#[test]
+fn b07_ac3_provenance_fails_on_an_elf_without_the_section_and_leaves_it_alone() {
+    let fx = ProvFx::new("ac3-nosection");
+    let elf = fx.elf("plain", None);
+    let line = fx.check(&elf).expect("FAIL", "provenance", 1, "B07-AC-3 no section");
+    assert!(line.contains(".dep-v0"), "B07-AC-3: the FAIL line must name the section: {line:?}");
+}
+
+#[test]
+fn b07_ac3_provenance_fails_when_the_package_list_differs() {
+    let fx = ProvFx::new("ac3-differs");
+    let missing: Vec<_> = GOOD.iter().filter(|p| p.0 != "beta").cloned().collect();
+    let mut extra: Vec<_> = GOOD.to_vec();
+    extra.push(("gamma", "1.0.0", "crates.io", ""));
+    let mut version: Vec<_> = GOOD.to_vec();
+    version[1] = ("alpha", "1.0.1", "crates.io", "");
+    for (n, pkgs, part) in [("missing", missing, "beta"), ("extra", extra, "gamma"), ("version", version, "alpha")] {
+        let elf = fx.elf(n, Some(&dep_json(&pkgs)));
+        let line = fx.check(&elf).expect("FAIL", "provenance", 1, &format!("B07-AC-3 {n}"));
+        assert!(line.contains(part), "B07-AC-3 {n}: the FAIL line must name {part:?}: {line:?}");
+    }
+}
+
+#[test]
+fn b07_ac3_provenance_fails_on_a_section_that_is_not_zlib_json() {
+    let fx = ProvFx::new("ac3-garbage");
+    let elf = fx.w.root.join("garbage");
+    fs::copy(sys_tool("true").unwrap(), &elf).unwrap();
+    let junk = fx.w.root.join("junk");
+    fs::write(&junk, "not zlib at all").unwrap();
+    run_tool("objcopy", &[os("--add-section"), OsStr::new(&format!(".dep-v0={}", junk.display())), elf.as_os_str()], &fx.w.root, None);
+    let line = fx.check(&elf).expect("FAIL", "provenance", 1, "B07-AC-3 garbage section");
+    assert!(line.contains(".dep-v0"), "{line:?}");
+}
+
+// ---------------------------------------------------------------------------
+// audit check fixtures
+
+struct AuditFx {
+    w: Work,
+    db: PathBuf,
+    cache: PathBuf,
+    rev: String,
+}
+
+const STUB_CARGO: &str = r#"#!/bin/sh
+# stub for `cargo audit --file <lock> --db <dir> --no-fetch`
+[ "$1" = audit ] || { echo "stub cargo: unexpected: $*" >&2; exit 2; }
+shift
+lock=; db=
+while [ $# -gt 0 ]; do
+  case "$1" in --file) lock=$2; shift;; --db) db=$2; shift;; esac
+  shift
+done
+[ -f "$lock" ] && [ -d "$db" ] || { echo "stub cargo: bad --file/--db" >&2; exit 2; }
+status=0
+for adv in "$db"/crates/*/RUSTSEC-*.md; do
+  [ -f "$adv" ] || continue
+  crate=$(basename "$(dirname "$adv")"); id=$(basename "$adv" .md)
+  grep -q "^name = \"$crate\"" "$lock" || continue
+  if grep -q 'informational = "unsound"' "$adv"; then
+    echo "Crate:     $crate"; echo "Warning:   unsound"; echo "ID:        $id"
+  else
+    echo "Crate:     $crate"; echo "ID:        $id"; echo "error: 1 vulnerability found!"; status=1
+  fi
+done
+exit $status
+"#;
+
+impl AuditFx {
+    /// `advisories`: (crate, id, informational?) written into a git repo.
+    fn new(name: &str, advisories: &[(&str, &str, bool)], with_cargo: bool) -> AuditFx {
+        let w = Work::new(name, &["sh", "cat", "grep", "basename", "dirname", "git", "mkdir", "rm", "cp", "mv", "ls"]);
+        let db = w.root.join("advisory-db-src");
+        fs::create_dir_all(&db).unwrap();
+        run_tool("git", &[os("init"), os("-q"), os("-b"), os("main")], &db, None);
+        for (c, id, info) in advisories {
+            let d = db.join("crates").join(c);
+            fs::create_dir_all(&d).unwrap();
+            let inf = if *info { "informational = \"unsound\"\n" } else { "" };
+            fs::write(d.join(format!("{id}.md")), format!("```toml\n[advisory]\nid = \"{id}\"\npackage = \"{c}\"\n{inf}```\n")).unwrap();
+        }
+        fs::write(db.join("README"), "db\n").unwrap();
+        run_tool("git", &[os("add"), os("-A")], &db, None);
+        run_tool(
+            "git",
+            &[os("-c"), os("user.name=t"), os("-c"), os("user.email=t@example.invalid"), os("commit"), os("-q"), os("-m"), os("db")],
+            &db,
+            None,
+        );
+        let rev = run_tool("git", &[os("rev-parse"), os("HEAD")], &db, None);
+        if with_cargo {
+            write_exec(&w.bin.join("cargo"), STUB_CARGO);
+        }
+        let cache = w.root.join("cache");
+        AuditFx { w, db, cache, rev }
+    }
+
+    fn lock(&self, name: &str, crates: &[&str]) -> PathBuf {
+        let p = self.w.root.join(name);
+        let mut t = String::from("version = 4\n\n[[package]]\nname = \"stele\"\nversion = \"0.1.0\"\n");
+        for c in crates {
+            t.push_str(&format!("\n[[package]]\nname = \"{c}\"\nversion = \"1.0.0\"\nsource = \"{REG}\"\nchecksum = \"{REG_SUM}\"\n"));
+        }
+        fs::write(&p, t).unwrap();
+        p
+    }
+
+    fn check(&self, lock: &Path, db_url: &Path) -> Out {
+        self.w.run(
+            "check-audit.py",
+            &[os("--lock"), lock.as_os_str(), os("--db-url"), db_url.as_os_str(), os("--cache"), self.cache.as_os_str()],
+        )
+    }
+}
+
+#[test]
+fn b07_ac4_audit_is_pending_when_the_database_cannot_be_fetched() {
+    let fx = AuditFx::new("ac4-nofetch", &[("vulncrate", "RUSTSEC-2099-0001", false)], true);
+    let lock = fx.lock("vuln.lock", &["vulncrate"]);
+    let missing = fx.w.root.join("no-such-db");
+    fx.check(&lock, &missing).expect("PENDING", "audit", 3, "B07-AC-4 unfetchable db");
+}
+
+#[test]
+fn b07_ac4_audit_fails_on_a_lock_with_a_known_vulnerability() {
+    let fx = AuditFx::new("ac4-vuln", &[("vulncrate", "RUSTSEC-2099-0001", false)], true);
+    let lock = fx.lock("vuln.lock", &["vulncrate", "cleancrate"]);
+    let line = fx.check(&lock, &fx.db).expect("FAIL", "audit", 1, "B07-AC-4 vulnerable lock");
+    assert!(line.contains("vulncrate"), "B07-AC-4: the FAIL line must name the package: {line:?}");
+}
+
+#[test]
+fn b07_ac4_audit_passes_on_a_clean_lock_and_prints_the_database_revision() {
+    let fx = AuditFx::new("ac4-clean", &[("vulncrate", "RUSTSEC-2099-0001", false)], true);
+    let lock = fx.lock("clean.lock", &["cleancrate"]);
+    let line = fx.check(&lock, &fx.db).expect("PASS", "audit", 0, "B07-AC-4 clean lock");
+    assert!(line.contains(&fx.rev), "B07-AC-4: the PASS line must print the db revision {}: {line:?}", fx.rev);
+}
+
+#[test]
+fn b07_ac4_audit_does_not_fail_on_an_informational_unsound_advisory() {
+    let fx = AuditFx::new("ac4-unsound", &[("soundcrate", "RUSTSEC-2099-0002", true)], true);
+    let lock = fx.lock("sound.lock", &["soundcrate"]);
+    let out = fx.check(&lock, &fx.db);
+    assert!(out.status().iter().all(|l| !l.starts_with("FAIL")), "B07-AC-4: unsound must not FAIL: {:#?}", out.lines);
+    out.expect("PASS", "audit", 0, "B07-AC-4 unsound only");
+}
+
+#[test]
+fn b07_ac4_audit_is_pending_when_cargo_audit_is_absent() {
+    // no cargo at all on PATH: running it fails with "not found"
+    let fx = AuditFx::new("ac4-nocargo", &[("vulncrate", "RUSTSEC-2099-0001", false)], false);
+    let lock = fx.lock("vuln.lock", &["vulncrate"]);
+    fx.check(&lock, &fx.db).expect("PENDING", "audit", 3, "B07-AC-4 no cargo");
+}
+
+#[test]
+fn b07_ac4_audit_is_pending_when_cargo_has_no_audit_subcommand() {
+    let fx = AuditFx::new("ac4-noaudit", &[("vulncrate", "RUSTSEC-2099-0001", false)], false);
+    write_exec(&fx.w.bin.join("cargo"), "#!/bin/sh\necho \"error: no such command: \\`audit\\`\" >&2\nexit 101\n");
+    let lock = fx.lock("vuln.lock", &["vulncrate"]);
+    fx.check(&lock, &fx.db).expect("PENDING", "audit", 3, "B07-AC-4 no cargo-audit");
+}
+
+// ---------------------------------------------------------------------------
+// B07-AC-5: accept.sh wires the three checks, each under its own A6 label.
+
+#[test]
+fn b07_ac5_accept_sh_prints_one_status_line_per_attestation_check_and_none_fails() {
+    let s = Scratch::new("ac5-accept");
+    s.ast("pub enum Node { Text }\n");
+    s.audit_stub(3);
+    for f in ["check-vendor.py", "check-provenance.py", "check-audit.py"] {
+        let src = Work::script(f);
+        if src.exists() {
+            let dst = s.root.join("ci").join(f);
+            fs::copy(&src, &dst).unwrap();
+            fs::set_permissions(&dst, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+    let (lines, _code) = s.run(&[]);
+    for label in ["A6 vendor:", "A6 provenance:", "A6 audit:"] {
+        let hits = find(&lines, label);
+        assert_eq!(hits.len(), 1, "B07-AC-5: want one {label} line in accept.sh output: {lines:#?}");
+        assert!(!hits[0].starts_with("FAIL"), "B07-AC-5: {label} must not FAIL without artifacts: {:?}", hits[0]);
+    }
+}
