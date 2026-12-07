@@ -1620,6 +1620,46 @@ if [ -x ci/ensure-audit-tools.sh ]; then
 else
   pend "A6 audit tooling: ci/ensure-audit-tools.sh missing or not executable"
 fi
+# A6 attestation ceremony (D77): vendor tree, binary provenance, advisory audit.
+# Each check is a ci/check-*.py script that prints ONE `PASS|FAIL|PENDING <label>:
+# ...` line and exits 0 / 1 / 3; here that line goes through pass / bad / pend
+# under the script's own label. An absent artifact (no vendor/, no binary) or an
+# absent tool (no python3 -> 127, no cargo, no cargo-audit -> the script's own
+# exit 3) is PENDING, judged from the exit codes, never from `command -v`.
+a6_report() {  # a6_report <label> <exit code> <script output>
+  local label="$1" rc="$2" line="${3%%$'\n'*}"
+  line="${line#PASS }"; line="${line#FAIL }"; line="${line#PENDING }"
+  case "$line" in "$label:"*) ;; *) line="" ;; esac
+  case "$rc" in
+    0) pass "${line:-$label: ok}" ;;
+    1) bad  "${line:-$label: failed}" ;;
+    *) pend "${line:-$label: not run (exit $rc) — python3 or ci/ script unavailable}" ;;
+  esac
+}
+vendor_out=$(python3 -I ci/check-vendor.py --lock Cargo.lock --vendor vendor \
+  --checksums ci/vendor-checksums.txt 2>/dev/null) && vendor_rc=0 || vendor_rc=$?
+a6_report "A6 vendor" "$vendor_rc" "$vendor_out"
+
+if [ ! -f "$BIN" ]; then
+  pend "A6 provenance: no binary at $BIN — build it first"
+else
+  meta_json=$(mktemp)
+  if cargo metadata --format-version=1 -Zjson-target-spec \
+       --filter-platform "targets/${TARGET_STEM}.json" --offline --locked \
+       >"$meta_json" 2>/dev/null; then
+    prov_out=$(python3 -I ci/check-provenance.py --bin "$BIN" --metadata "$meta_json" 2>/dev/null) \
+      && prov_rc=0 || prov_rc=$?
+    a6_report "A6 provenance" "$prov_rc" "$prov_out"
+  else
+    pend "A6 provenance: cargo metadata unavailable (no cargo, or offline without a populated registry)"
+  fi
+  rm -f "$meta_json"
+fi
+
+audit_out=$(python3 -I ci/check-audit.py --lock Cargo.lock \
+  --db-url https://github.com/rustsec/advisory-db.git \
+  --cache "${A6_AUDIT_CACHE:-${TMPDIR:-/tmp}/stele-a6-audit}" 2>/dev/null) && audit_rc=0 || audit_rc=$?
+a6_report "A6 audit" "$audit_rc" "$audit_out"
 pend "A7: JOURNAL/DECISIONS/REPORT current for the operator — M6"
 
 echo "===================================="
