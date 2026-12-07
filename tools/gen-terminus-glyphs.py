@@ -56,11 +56,12 @@ pixel (`src/text/bitmap.rs:101`). This tool bit-reverses each row's full
 `8 * nbytes`-bit value (not just the meaningful `glyph_width` bits) --
 reversing the padding bits along with the real ones is harmless (they land
 on the unused high-order end of the output either way) and keeps the
-transform a single, uniform operation regardless of whether a row is 1 byte
-(sizes 12/16, cell width <= 8) or 2 bytes (sizes 20/24/32, cell width 9-16).
+transform a single, uniform operation. This tool emits only the 1-byte rows
+of the 12 px bold font (cell width <= 8); the 2-byte conversion of protolith's
+rows (sizes 20/24/32) happens in `convert_glyph` in `src/text/terminus_glyphs.rs`.
 
 Every glyph in the embedded coverage range has been confirmed (by directly
-reading all 10 source files at the time of the original generation) to have `BBX` exactly equal to the font's
+reading the 10 BDF files at the time of the original generation; only `ter-u12b.bdf` is read now) to have `BBX` exactly equal to the font's
 `FONTBOUNDINGBOX` (same width, height, x-offset, y-offset for every glyph --
 Terminus's `SPACING "C"` fully-monospace guarantee) -- so no BBX-vs-FBB
 offset reconciliation is needed; each glyph's `BITMAP` block is already
@@ -451,7 +452,7 @@ def generate(bdf_dir: Path, strict: bool) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--bdf-dir", required=True, type=Path, help="directory containing ter-uNN{n,b}.bdf")
+    parser.add_argument("--bdf-dir", required=True, type=Path, help="directory containing ter-u12b.bdf (the only file read)")
     parser.add_argument("--out", required=True, type=Path, help="output path for the generated Rust file")
     parser.add_argument("--no-strict", dest="strict", action="store_false", help="skip the BBX==FONTBOUNDINGBOX sanity check (not recommended)")
     args = parser.parse_args()
