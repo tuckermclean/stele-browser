@@ -110,6 +110,14 @@ def vendored_dirs(vendor):
     )
 
 
+def crate_dirs(vendor):
+    """Every non-hidden subdirectory of the vendor dir is a crate, checksum file or not."""
+    return sorted(
+        e for e in os.listdir(vendor)
+        if not e.startswith(".") and os.path.isdir(os.path.join(vendor, e))
+    )
+
+
 def write_checksums(lock, vendor, out):
     packages = tomllib.load(open(lock, "rb")).get("package", [])
     locked = {f"{p['name']}-{p['version']}": p for p in packages if p.get("checksum")}
@@ -204,7 +212,7 @@ def main():
                 continue
             expected[d] = ("copy", chk)
 
-    have = set(vendored_dirs(a.vendor))
+    have = set(crate_dirs(a.vendor))
     for d in sorted(expected):
         kind, want = expected[d]
         if d not in have:
