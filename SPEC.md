@@ -59,7 +59,8 @@ and is behind on these (it also calls the A6 ceremony A7).
    ceremony** (issue #118), so protolith enters C8 once.
 7. **The first-paint race against Netscape 4** (issue #142, decision D8), the emulated rehearsal of charter M7:
    **B08** builds the harness and records the "before" race on the build from `35e2a98`, before the migration,
-   and can be built at any time; **B09** races the build after the migration once R10 and H07 have merged.
+   once The Monolith publishes a release with its low-memory kernel (themonolith's B04); **B09** races the
+   build after the migration once R10 and H07 have merged.
 
 Each of these becomes a node once an issue asks for it: **cookie-jar file persistence** (charter C6: the jar
 exists and is wired into HTTP; it is not saved across invocations); **rendering fidelity nits** (`&nbsp;` as a
@@ -166,9 +167,10 @@ headings:
     instead, with the reason recorded.
   - **Inputs.** The inputs that are not free software, and the "before" binary, are kept in
     `~/.local/share/stele-race/` and passed as environment variables. None is committed, and the record gives
-    each one's sha256. The Monolith ISO is the low-memory CD from the owner's setup (`one5.iso`), saved there
-    by the owner. The Netscape kit image is never attached itself: each boot gets a fresh copy, so its sha256
-    holds across runs.
+    each one's sha256. The Monolith ISO is the ISO asset of the newest release of The Monolith whose tag
+    contains its B04 `lowmem-kernel`, checked against that release's `SHA256SUMS` (the owner's answer on
+    issue #142, 2026-12-07); B08 waits for that release. The Netscape kit image is never attached itself:
+    each boot gets a fresh copy, so its sha256 holds across runs.
   - **Emulator.** 86Box 6.0 with the `v6.0` ROM set as its release zip, the versions phonolite pins, set up
     like phonolite's bench: an ASUS 486SP3G with its CMOS committed as an `.nvr`,
     under Xvfb, with an i486DX2/66 CPU. The video card gives 800×600×16 through a VBE 2.0 linear framebuffer,

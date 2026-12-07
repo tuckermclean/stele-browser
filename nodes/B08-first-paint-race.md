@@ -23,6 +23,9 @@ The setup is the owner's (`SPEC.md` D8). The owner's comment on issue #142 descr
 Communicator 4.8 needed on The Monolith under QEMU. The owner's phonolite repository times code on an
 emulated 486 in 86Box (`tools/bench-86box.sh`), and this harness follows that model.
 
+B08 waits for The Monolith (the owner's repository `tuckermclean/themonolith`) to publish a release with
+its low-memory kernel, its node B04 `lowmem-kernel`, and races on that release's ISO (Change 1).
+
 Not in scope: changing Stele to win the race, the A5z speed gate, and a verdict on K1. A loss or a
 regression the race finds becomes its own issue.
 
@@ -42,8 +45,13 @@ regression the race finds becomes its own issue.
 
 ## Changes
 
-1. **Inputs.** Six environment variables give the harness its inputs. Each names one file. The files
-   live outside the repository in `~/.local/share/stele-race/`, and none is committed:
+1. **Inputs.** The session first checks that the ISO's release exists: it lists The Monolith's releases,
+   prereleases included, and takes the newest whose tag contains the merge commit of themonolith's B04
+   (`git merge-base --is-ancestor <B04 merge> <tag>` in a clone of themonolith). If B04 has not merged,
+   or no release tag contains it, the session stops before it creates its branch and asks the owner,
+   which holds the node until a release ships. Six environment variables give the harness its inputs.
+   Each names one file. The files live outside the repository in `~/.local/share/stele-race/`, and none
+   is committed:
    - `STELE_RACE_NETSCAPE`: the Netscape tarball, downloaded by the session from the Internet Archive;
    - `STELE_RACE_KIT`: the Netscape kit image that `build-netscape-kit.sh` writes (Change 2);
    - `STELE_RACE_86BOX`: 86Box 6.0's Linux AppImage, `86Box-Linux-x86_64-b9001.AppImage` from 86Box's
@@ -51,10 +59,10 @@ regression the race finds becomes its own issue.
    - `STELE_RACE_ROMS`: the ROM set's release zip, `v6.0.zip` from the `v6.0` tag of 86Box's `roms`
      repository, as phonolite's bench fetches it. `race.sh` unpacks it into a scratch folder and passes
      that folder to 86Box's `-R`;
-   - `MONOLITH_ISO`: The Monolith's low-memory CD, `one5.iso` (kernel 6.12.80, with Xfbdev and dwm), the
-     CD that ran Communicator 4.8 in the owner's setup on issue #142. The owner saves it as
-     `~/.local/share/stele-race/one5.iso`. The session neither downloads nor builds an ISO: if that file
-     is not there, it stops and asks the owner;
+   - `MONOLITH_ISO`: that release's ISO asset, `themonolith-<version>.iso`: the CD with B04's low-memory
+     kernel and its `lowmem` boot entry, the TinyX `Xfbdev` server and `dwm`. The session downloads the
+     asset and the release's `SHA256SUMS`, and stops if the asset's sha256 differs from its line there.
+     It builds no ISO and races on no other one;
    - `STELE_RACE_STELE`: the `stele-i486` under test.
 
    The session saves CI's `stele-i486` artifact from `35e2a98` there first. If that artifact has expired,
@@ -84,8 +92,9 @@ regression the race finds becomes its own issue.
      800×600×16. If no card on that board gives that mode, both browsers race at 640×480×16, and the
      record says why.
 
-   86Box runs under Xvfb on the host. The guest boots The Monolith and starts Xfbdev and dwm. The pages,
-   with the files they reference, are on a local disk and opened as `file://` URLs. *B08-AC-4.*
+   86Box runs under Xvfb on the host. The guest boots The Monolith's CD from the ISOLINUX entry the record
+   names for each RAM size and starts Xfbdev and dwm. The pages, with the files they reference, are on a
+   local disk and opened as `file://` URLs. *B08-AC-4.*
 4. **The launcher and the detector**, both in the guest.
    - **Cold and warm runs.** For a cold run, the launcher first drops the caches
      (`echo 3 > /proc/sys/vm/drop_caches`). A warm run relaunches the browser at once.
@@ -106,8 +115,8 @@ regression the race finds becomes its own issue.
 6. **The "before" race.** Four pages: `fixtures/basic.html` (K1's text document),
    `fixtures/kitchen-sink.html`, `fixtures/tables.html` and `fixtures/images.html`. For each page and
    each browser at 32 MB, five cold runs and five warm runs. Stele also gets the same runs at 16 MB if
-   The Monolith's low-memory kernel boots at 16 MB. If it does not, the record says so and how it failed.
-   Every run is a row of `docs/evidence/first-paint-race/before.csv`. *B08-AC-7.*
+   the release's `lowmem` entry boots at 16 MB and starts X. If it does not, the record says so and how it
+   failed. Every run is a row of `docs/evidence/first-paint-race/before.csv`. *B08-AC-7.*
 7. **The record.** `docs/evidence/first-paint-race.md` has four sections, with these headings in this
    order:
    - `## Raced`: the Stele commit, the binary's sha256 and source, the Netscape build, and the sha256
@@ -125,7 +134,7 @@ regression the race finds becomes its own issue.
 - **B08-AC-1** — `tools/first-paint-race/race.sh` checks its inputs before it starts any emulator. With any one of `STELE_RACE_NETSCAPE`, `STELE_RACE_KIT`, `STELE_RACE_86BOX`, `STELE_RACE_ROMS`, `MONOLITH_ISO` and `STELE_RACE_STELE` unset, or naming a path that does not exist, it exits non-zero and names that variable on stderr. *Verify:* `cargo test --locked --jobs 2 --test first_paint_race -- --test-threads=2` exits 0.
 - **B08-AC-2** — `tools/first-paint-race/` carries none of the inputs. Every file in it is UTF-8 text except `486sp3g.nvr`, no file is over 64 KiB, and none is an ELF binary, a tarball, a ROM, a disk image or an ISO. *Verify:* `cargo test --locked --jobs 2 --test first_paint_race -- --test-threads=2` exits 0.
 - **B08-AC-3** — `build-netscape-kit.sh`, run with the `mozwoody` container and the tarball named by `STELE_RACE_NETSCAPE`, builds the kit image. Netscape started from that image in the guest opens `file:///…/basic.html` without stopping at any dialog, and the record's `## Raced` section names the kit image's sha256. *Verify:* the session's run of the script and a guest capture of the Netscape window showing the page, both recorded in the PR.
-- **B08-AC-4** — The record's `## Machine` section names the machine: 86Box's version (6.0) and the AppImage's sha256 and the ROM zip's name and sha256; the board (ASUS 486SP3G), the CPU (i486DX2/66), the RAM (32 MB, no swap) and the video card; the framebuffer mode (800×600×16, or 640×480×16 and why); The Monolith ISO's name and sha256 and the kernel's boot options; and the X server, the window manager, the browsers' window size and the detector's polling interval. *Verify:* `cargo test --locked --jobs 2 --test first_paint_race -- --test-threads=2` exits 0 (each field is present), and the reviewer reads the values.
+- **B08-AC-4** — The record's `## Machine` section names the machine: 86Box's version (6.0) and the AppImage's sha256 and the ROM zip's name and sha256; the board (ASUS 486SP3G), the CPU (i486DX2/66), the RAM (32 MB, no swap) and the video card; the framebuffer mode (800×600×16, or 640×480×16 and why); The Monolith release's tag, the ISO asset's name and its sha256, equal to that asset's line in the release's `SHA256SUMS`, and the ISOLINUX entry and kernel boot options for each RAM size; and the X server, the window manager, the browsers' window size and the detector's polling interval. *Verify:* `cargo test --locked --jobs 2 --test first_paint_race -- --test-threads=2` exits 0 (each field is present), and the reviewer reads the values, compares the ISO's sha256 with the release's `SHA256SUMS`, and checks that the tag contains themonolith's B04 merge commit.
 - **B08-AC-5** — The record's `## Detector check` section holds the detector check for each browser and each page: the detected time and the two committed captures it names. Each capture is cropped to the page area. The frame the detector fired on shows the page's first text line, and the frame before it does not. Every capture that section names exists under `docs/evidence/first-paint-race/detector-check/`. *Verify:* `cargo test --locked --jobs 2 --test first_paint_race -- --test-threads=2` exits 0 (the files exist), and the reviewer opens each pair.
 - **B08-AC-6** — The record's `## Raced` section names what raced: the Stele commit `35e2a9833fe34ec1373f26a40bce0fba0f080ffd`; the `stele-i486`'s sha256 and where it came from (the CI run of the saved artifact, or the rebuild); the Netscape build (Navigator 4.08, or Communicator 4.8 with the reason 4.08 did not start); and the sha256 values of the Netscape tarball and the kit image. *Verify:* `cargo test --locked --jobs 2 --test first_paint_race -- --test-threads=2` exits 0 (the commit, three 64-hex sha256 values, and a Netscape build of 4.08, or of 4.8 with a reason).
 - **B08-AC-7** — `docs/evidence/first-paint-race/before.csv` has a header row and one row per run, with the columns `page,browser,ram_mb,start,run,ms`. At 32 MB it has, for each of the four pages and both browsers, five `cold` runs and five `warm` runs. For Stele at 16 MB it has either five cold and five warm runs for each page, or no rows, in which case the record states that the 16 MB kernel did not boot. *Verify:* `cargo test --locked --jobs 2 --test first_paint_race -- --test-threads=2` exits 0.
@@ -152,8 +161,13 @@ regression the race finds becomes its own issue.
 - **CI checks only the record's consistency.** The gate's test proves the record matches its CSV and
   names its inputs; it does not prove the timings. The reviewer relies on the captures and the session's
   log.
-- **The ISO is the owner's.** No release of The Monolith is the low-memory CD yet, so the owner provides
-  `one5.iso`, and the session stops and asks if it is missing (Change 1).
+- **B08 waits on another repository.** On 2026-12-07 The Monolith's only release, `v0.2.0-alpha2`,
+  predates its B04, which is still planned behind M04 and others, and the scheduler cannot see a release
+  in another repository. Until one ships, a session that starts B08 stops and asks (Change 1). The wait
+  may outlast the "before" artifact (about 2027-03-01); the rebuild from `35e2a98` covers that.
+- **B04 proves a shell at 16 MB under QEMU, not X.** Whether the `lowmem` entry runs X and Stele at 16 MB
+  in 86Box is unknown: the 16 MB rows have their way out (Change 6), and the 32 MB race boots the
+  release's default entry.
 - **Licences.** Netscape, the 86Box ROMs and the ISO stay outside the repository. Only the CMOS file
   `486sp3g.nvr` is committed, as phonolite does.
 - **Size:** no change to `stele-i486`.
