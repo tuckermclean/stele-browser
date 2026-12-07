@@ -77,10 +77,10 @@ none: imported
 - **B02-AC-5** — A6a fails when TLS or crypto implementation symbols appear in the i486 binary. *Verify:* unpinned.
 - **B02-AC-6** — With cargo present, the host block rebuilds `target/release/stele` and byte-compares each listed dump with its golden (A5u only under `--tty-only`). A difference, a crash or a missing PNG golden prints a `FAIL A<n>...` line and makes the exit status 1. *Verify:* unpinned (the script is the harness; nothing tests it).
 - **B02-AC-7** — Without cargo on `PATH`, the host block is pending, not failed. *Verify:* unpinned.
-- **B02-AC-8** — `--tty-only` runs only the host block and ends with `ACCEPT (--tty-only)` (exit 0) or `REJECT (--tty-only)` (exit 1). *Verify:* unpinned.
+- **B02-AC-8** — `--tty-only` runs only the host block and ends with `ACCEPT (--tty-only)` (exit 0) or `REJECT (--tty-only)` (exit 1). *Verify:* `cargo test --locked --jobs 2 --test attestation_checks -- --test-threads=2 b02_ac8_` exits 0 (the `b02_ac8_*` cases, pinned by B07).
 - **B02-AC-9** — `--bless` writes the current renders to the goldens instead of comparing; A3q has nothing to bless and is pending. *Verify:* unpinned.
-- **B02-AC-10** — The A6 covenant fails when `src/dom/ast.rs` contains `script` in any case. *Verify:* unpinned.
-- **B02-AC-11** — The A6 audit-tooling line and A7 are pending whatever `ci/ensure-audit-tools.sh` returns, so they never fail the run. *Verify:* unpinned.
+- **B02-AC-10** — The A6 covenant fails when `src/dom/ast.rs` contains `script` in any case. *Verify:* `cargo test --locked --jobs 2 --test attestation_checks -- --test-threads=2 b02_ac10_` exits 0 (the `b02_ac10_*` cases, pinned by B07).
+- **B02-AC-11** — The A6 audit-tooling line and A7 are pending whatever `ci/ensure-audit-tools.sh` returns, so they never fail the run. *Verify:* `cargo test --locked --jobs 2 --test attestation_checks -- --test-threads=2 b02_ac11_` exits 0 (the `b02_ac11_*` cases, pinned by B07).
 - **B02-AC-12** — `ci/ensure-audit-tools.sh` exits 0 with both tools on `PATH`. It exits 3 when they are absent and not installed (bootstrap not requested, no cargo, or a failed install). It installs the pinned versions only under `STELE_BOOTSTRAP_AUDIT_TOOLS=1`. *Verify:* `cargo test --locked --jobs 2 --test audit_tools_bootstrap -- --test-threads=2` exits 0 (the `b02_ac12_*` cases, pinned by B05).
 
 ## Risks

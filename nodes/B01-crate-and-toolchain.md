@@ -60,7 +60,7 @@ none: imported
 - **B01-AC-9** — `rust-toolchain.toml` pins `nightly-2026-07-15` with `rust-src`, profile `minimal`. *Verify:* unpinned.
 - **B01-AC-10** — `.cargo/config.toml` sets the linker `i486-linux-musl-gcc` for `i486-monolith-linux-musl` and sets no `[build] target`. *Verify:* unpinned.
 - **B01-AC-11** — The target JSON describes a 32-bit i486 musl target without MMX/SSE, statically relocated, CRT-static by default, with `panic-strategy: abort`. *Verify:* unpinned (CI's A1 and A4 check the binary built from it).
-- **B01-AC-12** — `.gitignore` ignores the build directories `/target/` and `/target-i486/` and does not ignore `vendor/`. *Verify:* unpinned.
+- **B01-AC-12** — `.gitignore` ignores the build directories `/target/` and `/target-i486/` and does not ignore `vendor/`. *Verify:* superseded by B07-AC-7.
 
 ## Risks
 

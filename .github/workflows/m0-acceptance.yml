@@ -1,7 +1,9 @@
 name: m0-acceptance
 
 # M0 definition-of-done in CI: build the i486 binary with the canonical pipeline
-# inside the monolith-builder image, then run accept.sh (A1 + A4 live).
+# inside the monolith-builder image, then run accept.sh (A1 + A4 live). The
+# build job also vendors the tree, builds with cargo-auditable offline from it,
+# and runs `accept.sh --attest-only` (A6) against the result (B07-AC-6).
 #
 # Split into two jobs on purpose:
 #   build  — runs INSIDE the image (only there is the i486 cross musl toolchain).
@@ -154,6 +156,21 @@ jobs:
           set -euxo pipefail
           cargo test --workspace --locked
 
+      # B07-AC-6 (charter C8): the i486 build below reads ONLY the vendored,
+      # checksum-verified tree (ci/vendor.sh -> vendor/ + vendor/cargo-config.toml)
+      # and is made by cargo-auditable, so it carries the .dep-v0 section.
+      - name: Vendor the dependency tree (B07)
+        run: |
+          set -euxo pipefail
+          ci/vendor.sh
+
+      - name: Install the audit tools (B07)
+        env:
+          STELE_BOOTSTRAP_AUDIT_TOOLS: "1"
+        run: |
+          set -euxo pipefail
+          ci/ensure-audit-tools.sh
+
       - name: Build i486 release binary (canonical pipeline)
         run: |
           set -euxo pipefail
@@ -186,13 +203,46 @@ jobs:
           # command line) is still required to build core/std for this
           # target at all.
           export RUSTFLAGS="-L /tmp/unwindshim -Zunstable-options -Cpanic=immediate-abort ${RUSTFLAGS:-}"
-          cargo build --release \
+          # cargo-auditable's documented drop-in use: every `cargo` below is
+          # `cargo auditable`, so this build is `cargo auditable build` and
+          # embeds the dependency list (.dep-v0) in the binary (B07-AC-6,
+          # charter C8).
+          cargo() { command cargo auditable "$@"; }
+          # cargo-auditable runs its own `cargo metadata --filter-platform
+          # <the json target>`, which does not necessarily receive the -Z flag
+          # below; the env form reaches every cargo it spawns.
+          export CARGO_UNSTABLE_JSON_TARGET_SPEC=true
+          # cargo-auditable's `rustc --print=cfg --target=<json>` query needs
+          # -Zunstable-options on this nightly; the shim adds it (the rustup
+          # proxy stays the real rustc, so rust-toolchain.toml's pin applies).
+          export STELE_REAL_RUSTC="$(command -v rustc)"
+          export RUSTC="$PWD/ci/rustc-unstable-options.sh"
+          cargo build --release --offline --locked \
+            --config vendor/cargo-config.toml \
             --target targets/i486-monolith-linux-musl.json \
             -Zbuild-std=std,panic_abort \
             -Zjson-target-spec
           BIN=target/i486-monolith-linux-musl/release/stele
           ls -l "$BIN"
           file "$BIN" || true
+
+      - name: Report the embedded dependency list size (.dep-v0)
+        run: |
+          set -euxo pipefail
+          BIN=target/i486-monolith-linux-musl/release/stele
+          # Fails (exit 1) when cargo-auditable left no .dep-v0 section.
+          HEX="$(readelf -S -W "$BIN" | awk '{ for (i = 1; i <= NF; i++) if ($i == ".dep-v0") { print $(i + 4); exit } }')"
+          if [ -z "$HEX" ]; then
+            echo ".dep-v0 section absent from $BIN" >&2
+            exit 1
+          fi
+          SIZE=$(( 16#$HEX ))
+          awk -v n="$SIZE" 'BEGIN { printf ".dep-v0: %d bytes (%.2f %% of the 1,474,560-byte floppy)\n", n, n * 100 / 1474560 }'
+
+      - name: Acceptance — A6 attestation (vendor, provenance, audit)
+        run: |
+          set -euxo pipefail
+          ./accept.sh --attest-only
 
       - name: Upload i486 binary
         uses: actions/upload-artifact@v4
