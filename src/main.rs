@@ -1336,6 +1336,7 @@ fn render_fb_to_opts(source: &str, sysfs_dir: &Path, device_path: &Path, no_bg_i
     let frame = protolith::Frame::rgba8(surface.bytes(), surf_w, surf_h).map_err(|e| e.to_string())?;
     let mut fb = protolith::fbdev::Framebuffer::open_paths(sysfs_dir, device_path).map_err(|e| e.to_string())?;
     fb.present(&frame).map_err(|e| e.to_string())?;
+    drop(surface);
     // Rows below a page shorter than the screen go black; only those rows
     // are written, so each visible pixel is written once.
     let screen = fb.info();
@@ -4170,8 +4171,8 @@ mod tests {
     }
 
     /// A path this test can be certain doesn't exist, regardless of host/CI
-    /// environment (a guaranteed-absent scratch path;
-    /// duplicates the scratch-path helper the deleted framebuffer-module tests had, since it's test-only and this is
+    /// environment (once a copy of the deleted framebuffer module's helper,
+    /// kept here rather than shared since it's test-only and this is
     /// a separate crate target from the lib).
     fn guaranteed_absent_path(tag: &str) -> std::path::PathBuf {
         let nanos = std::time::SystemTime::now()
