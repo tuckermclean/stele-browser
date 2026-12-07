@@ -220,3 +220,39 @@ fn fallback_box_at_the_20_24_32px_buckets_is_the_1px_inset_hollow_box() {
         }
     }
 }
+
+/// T04-AC-4's test (node T04, issue #131): protolith serves the other nine
+/// size/weight tables, so `terminus_glyphs.rs` generates only the 12 px bold
+/// ones (12 px bold stays Stele's). Counts the lines that start with
+/// `const SIZE<digits>_(NORMAL|BOLD)_(ASCII|LATIN1)` (the grep
+/// `^const SIZE[0-9]+_(NORMAL|BOLD)_(ASCII|LATIN1)`; `pub const` and
+/// `const SIZES` do not count) and requires exactly the two 12 px bold tables.
+#[test]
+fn only_the_12px_bold_table_is_generated() {
+    let src = include_str!("terminus_glyphs.rs");
+    let mut found: Vec<&str> = Vec::new();
+    for line in src.lines() {
+        let Some(rest) = line.strip_prefix("const SIZE") else { continue };
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 {
+            continue;
+        }
+        let Some(rest) = rest[digits..].strip_prefix('_') else { continue };
+        let Some(rest) = rest.strip_prefix("NORMAL_").or_else(|| rest.strip_prefix("BOLD_"))
+        else {
+            continue;
+        };
+        if rest.starts_with("ASCII") || rest.starts_with("LATIN1") {
+            let name_len = line["const ".len()..]
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .unwrap_or(line.len() - "const ".len());
+            found.push(&line["const ".len().."const ".len() + name_len]);
+        }
+    }
+    assert_eq!(
+        found,
+        ["SIZE12_BOLD_ASCII", "SIZE12_BOLD_LATIN1"],
+        "terminus_glyphs.rs must generate only the 12px bold tables; found {} table(s): {found:?}",
+        found.len()
+    );
+}
