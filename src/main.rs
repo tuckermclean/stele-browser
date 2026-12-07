@@ -1301,20 +1301,16 @@ fn render_fb_surface_opts(source: &str, width: u32, no_bg_images: bool) -> Resul
 /// directory and device node path: render `source` to a `MemSurface` sized
 /// to the framebuffer's width (read from `sysfs_dir`; falls back to
 /// [`DEFAULT_FB_WIDTH`] and reports the geometry error to stderr if sysfs is
-/// unreadable -- e.g. no fb driver loaded), convert it to the device's own
-/// pixel layout, and write it to `device_path`.
+/// unreadable -- e.g. no fb driver loaded), and present it through
+/// `protolith::fbdev` to `device_path`.
 ///
 /// Total: every failure mode (fetch error, empty/frameset document,
 /// unreadable framebuffer geometry, unsupported `bits_per_pixel`, an absent
 /// or unwritable device) is a clean `Err(String)`, never a panic.
 ///
-/// Parameterized (rather than hardcoding the default sysfs dir and device
-/// node here) so tests can drive the full pipeline against
-/// scratch paths deterministically -- whether the REAL `/sys/class/graphics/
-/// fb0` and `/dev/fb0` exist on the host running the test suite must never
-/// change a test's pass/fail (some CI/build containers do have a real or
-/// passed-through fb0, some don't). [`render_fb`] is this closed over the
-/// real defaults, for [`main`] to call.
+/// Parameterized so tests can drive the full pipeline against scratch paths
+/// (see `tests/render_fb.rs`) whatever `/sys/class/graphics/fb0` and
+/// `/dev/fb0` hold on the host. [`render_fb_opts`] supplies the real paths.
 #[cfg(test)]
 fn render_fb_to(source: &str, sysfs_dir: &Path, device_path: &Path) -> Result<(), String> {
     render_fb_to_opts(source, sysfs_dir, device_path, false)
@@ -1322,7 +1318,8 @@ fn render_fb_to(source: &str, sysfs_dir: &Path, device_path: &Path) -> Result<()
 
 /// [`render_fb_to`]'s real implementation, parameterized over `no_bg_images`
 /// — see [`dump_png_opts`]'s doc comment for the same wrapper-over-
-/// parameterized-impl rationale.
+/// parameterized-impl rationale. Screen rows below a page shorter than the
+/// screen are blanked to black.
 fn render_fb_to_opts(source: &str, sysfs_dir: &Path, device_path: &Path, no_bg_images: bool) -> Result<(), String> {
     let fb_info = protolith::fbdev::read_fb_info(sysfs_dir);
     let width = match &fb_info {
@@ -1338,27 +1335,29 @@ fn render_fb_to_opts(source: &str, sysfs_dir: &Path, device_path: &Path, no_bg_i
     let (surf_w, surf_h) = stele::surface::Surface::size(&surface);
     let frame = protolith::Frame::rgba8(surface.bytes(), surf_w, surf_h).map_err(|e| e.to_string())?;
     let mut fb = protolith::fbdev::Framebuffer::open_paths(sysfs_dir, device_path).map_err(|e| e.to_string())?;
-    fb.present(&frame).map_err(|e| e.to_string())
+    fb.present(&frame).map_err(|e| e.to_string())?;
+    // Rows below a page shorter than the screen go black; only those rows
+    // are written, so each visible pixel is written once.
+    let screen = fb.info();
+    if surf_h < screen.height {
+        let black = vec![0u32; screen.width as usize * screen.height as usize];
+        let blank = protolith::Frame::xrgb(&black, screen.width, screen.height).map_err(|e| e.to_string())?;
+        let below = protolith::Rect::new(0, surf_h as i32, screen.width, screen.height - surf_h);
+        fb.present_rect(&blank, below).map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
-/// `--render-fb <src>`'s CLI-facing driver: [`render_fb_to`] closed over the
-/// sysfs dir and device named by `STELE_FB_SYSFS` / `STELE_FB_DEVICE`
-/// (unset or empty: `/sys/class/graphics/fb0` and `/dev/fb0`). Not itself
-/// unit-tested, since it touches whatever real hardware happens to be
-/// present on this machine, or the env, and: there's no
-/// environment-independent assertion to make about a call that touches
-/// whatever real hardware happens to be present, or not, on this machine --
-/// [`render_fb_to`] carries the real test coverage. This is the path the
-/// brief calls out as un-integration-testable in CI (no `/dev/fb0`
-/// guaranteed on any given runner).
+/// Test-only wrapper over [`render_fb_opts`] with background images on.
 #[cfg(test)]
 fn render_fb(source: &str) -> Result<(), String> {
     render_fb_opts(source, false)
 }
 
-/// [`render_fb`]'s real implementation, parameterized over `no_bg_images` —
-/// `main`'s `--render-fb` branch calls this directly with
-/// `args.no_bg_images`.
+/// `--render-fb <src>`'s CLI-facing driver, called by `main` with
+/// `args.no_bg_images`: [`render_fb_to_opts`] on the sysfs dir and device
+/// named by `STELE_FB_SYSFS` / `STELE_FB_DEVICE` (unset or empty:
+/// `/sys/class/graphics/fb0` and `/dev/fb0`).
 fn render_fb_opts(source: &str, no_bg_images: bool) -> Result<(), String> {
     let env_or = |name: &str, default: &str| match std::env::var_os(name) {
         Some(v) if !v.is_empty() => std::path::PathBuf::from(v),
@@ -4172,7 +4171,7 @@ mod tests {
 
     /// A path this test can be certain doesn't exist, regardless of host/CI
     /// environment (a guaranteed-absent scratch path;
-    /// duplicated here rather than shared since it's test-only and this is
+    /// duplicates the scratch-path helper the deleted framebuffer-module tests had, since it's test-only and this is
     /// a separate crate target from the lib).
     fn guaranteed_absent_path(tag: &str) -> std::path::PathBuf {
         let nanos = std::time::SystemTime::now()
