@@ -15,19 +15,32 @@ the BDF sources themselves to this repository (~2.45 MB of third-party text
 that never ships in the binary — see the design doc §1) — only this tool
 and its generated output are checked in.
 
+## What is generated, and what is not (node T04)
+
+Nine of the ten size/weight tables (12 normal, 16/20/24/32 normal and bold)
+come from the `protolith` dependency (`protolith::font::Terminus`, features
+`font-terminus-12`, `-16`, `-16-bold`, ... `-32-bold`), which embeds the same
+Terminus 4.49.1 glyphs. The generated file converts them once, at first use,
+from protolith's MSB-first rows to this project's LSB-leftmost rows.
+
+protolith has NO 12 px bold (upstream `ter-u12b` is a copy of the regular
+font, but the spec keeps the table), so the 12 px bold table is the only one
+this tool still emits as data (`SIZE12_BOLD_ASCII`, `SIZE12_BOLD_LATIN1`).
+The hollow-box fallbacks stay this project's own, and are emitted too, as is
+the code around the tables (types, `TABLES`, `lookup`).
+
 ## Usage
 
     python3 tools/gen-terminus-glyphs.py --bdf-dir <extracted-dir> \
         --out src/text/terminus_glyphs.rs
 
-`--bdf-dir` must contain `ter-u{12,16,20,24,32}{n,b}.bdf` (10 files, the
-normal/bold pair at each of the 5 embedded sizes).
+`--bdf-dir` must contain `ter-u12b.bdf` (the only file now read).
 
 ## What this does
 
-For each of the 5 sizes x 2 weights (10 BDF files), parses every glyph whose
+Parses every glyph of the 12 px bold BDF whose
 `ENCODING` falls in `0x20..=0x7E` (printable ASCII) or `0xA0..=0xFF` (Latin-1
-supplement) -- 191 glyphs per file, 1,910 total -- and emits a Rust `const`
+supplement) -- 191 glyphs -- and emits a Rust `const`
 table of that glyph's bitmap rows, normalized from BDF's MSB-first bit order
 to this project's LSB-leftmost convention (bit 0 = leftmost pixel, matching
 `src/text/bitmap.rs`'s documented convention for the font8x8 atlas this
@@ -43,11 +56,12 @@ pixel (`src/text/bitmap.rs:101`). This tool bit-reverses each row's full
 `8 * nbytes`-bit value (not just the meaningful `glyph_width` bits) --
 reversing the padding bits along with the real ones is harmless (they land
 on the unused high-order end of the output either way) and keeps the
-transform a single, uniform operation regardless of whether a row is 1 byte
-(sizes 12/16, cell width <= 8) or 2 bytes (sizes 20/24/32, cell width 9-16).
+transform a single, uniform operation. This tool emits only the 1-byte rows
+of the 12 px bold font (cell width <= 8); the 2-byte conversion of protolith's
+rows (sizes 20/24/32) happens in `convert_glyph` in `src/text/terminus_glyphs.rs`.
 
 Every glyph in the embedded coverage range has been confirmed (by directly
-reading all 10 source files) to have `BBX` exactly equal to the font's
+reading the 10 BDF files at the time of the original generation; only `ter-u12b.bdf` is read now) to have `BBX` exactly equal to the font's
 `FONTBOUNDINGBOX` (same width, height, x-offset, y-offset for every glyph --
 Terminus's `SPACING "C"` fully-monospace guarantee) -- so no BBX-vs-FBB
 offset reconciliation is needed; each glyph's `BITMAP` block is already
@@ -90,8 +104,8 @@ SOURCE_VERSION = "4.49.1"
 # generated table (and, downstream, `text::terminus::nearest_terminus_size`)
 # agrees on.
 SIZES = [12, 16, 20, 24, 32]
-# BDF filename weight suffix -> Rust `FontWeight` variant, in TABLES[..][idx] order.
-WEIGHTS = [("n", "Normal"), ("b", "Bold")]
+# (cell_w, cell_h) of each bucket, in SIZES order (the protolith Terminus cells).
+CELL_DIMS = [(6, 12), (8, 16), (10, 20), (12, 24), (16, 32)]
 
 ASCII_RANGE = range(0x20, 0x7F)  # printable ASCII, 95 code points
 LATIN1_RANGE = range(0xA0, 0x100)  # Latin-1 supplement, 96 code points
@@ -240,24 +254,13 @@ def fallback_rows(cell_w: int, cell_h: int) -> list[int]:
 
 
 def generate(bdf_dir: Path, strict: bool) -> str:
-    size_blocks = []
-    table_rows = []  # table_rows[size_idx] = [normal_expr, bold_expr]
+    # The one table this tool still emits as data: 12 px bold (protolith has none).
+    src, cell_w, cell_h, _ = build_table_source(12, "b", "Bold", bdf_dir, strict)
+    size12_bold_block = f"// --- size 12px, weight Bold (ter-u12b.bdf) ---\n{src}"
     fallback_exprs = []
-    cell_dims = []
-
-    for size in SIZES:
-        weight_exprs = []
-        cw = ch = None
-        for suffix, name in WEIGHTS:
-            src, cell_w, cell_h, table_expr = build_table_source(size, suffix, name, bdf_dir, strict)
-            size_blocks.append(f"// --- size {size}px, weight {name} (ter-u{size}{suffix}.bdf) ---\n{src}")
-            weight_exprs.append(table_expr)
-            cw, ch = cell_w, cell_h
-        table_rows.append(weight_exprs)
-        cell_dims.append((cw, ch))
-        wide = cw > 8
-        fb_rows = fallback_rows(cw, ch)
-        fallback_exprs.append(emit_glyphrows(fb_rows, wide))
+    for size, (cw, ch) in zip(SIZES, CELL_DIMS):
+        fallback_exprs.append(emit_glyphrows(fallback_rows(cw, ch), cw > 8))
+    assert (cell_w, cell_h) == CELL_DIMS[0]
 
     out = []
     out.append("// GENERATED FILE -- DO NOT EDIT BY HAND.")
@@ -275,27 +278,32 @@ def generate(bdf_dir: Path, strict: bool) -> str:
     out.append("// same directory for the full attribution note.")
     out.append("//")
     out.append("//! A 191-glyph subset of Terminus Font (ASCII `0x20-0x7E` + Latin-1")
-    out.append("//! `0xA0-0xFF`), 5 pixel sizes (12/16/20/24/32) x 2 weights (normal/bold),")
-    out.append("//! embedded as compiled-in `const` tables -- see `tools/gen-terminus-glyphs.py`'s")
-    out.append("//! own doc comment for the source, license, and bit-order normalization this")
-    out.append("//! file's data has already had applied (BDF's MSB-first rows, bit-reversed to")
-    out.append("//! this project's bit 0 (LSB) = leftmost-pixel convention -- see")
-    out.append("//! `src/text/bitmap.rs`'s doc comment for that convention's own citation).")
+    out.append("//! `0xA0-0xFF`), 5 pixel sizes (12/16/20/24/32) x 2 weights (normal/bold).")
     out.append("//!")
-    out.append("//! Storage is mixed-width by design (spec `docs/superpowers/specs/")
+    out.append("//! Nine of the ten tables (12 normal; 16/20/24/32 normal and bold) are read")
+    out.append("//! from `protolith::font::Terminus` (the same Terminus 4.49.1 glyphs) and")
+    out.append("//! converted once, at first use of [`TABLES`], from protolith's MSB-first rows")
+    out.append("//! to this project's bit 0 (LSB) = leftmost-pixel convention (see")
+    out.append("//! `src/text/bitmap.rs`'s doc comment for that convention's own citation).")
+    out.append("//! protolith has no 12 px bold, so that one table (`SIZE12_BOLD_*`) is the only")
+    out.append("//! glyph data generated into this file, by `tools/gen-terminus-glyphs.py`")
+    out.append("//! (see its doc comment for the source, license, and bit-order normalization).")
+    out.append("//!")
+    out.append("//! Row storage is mixed-width by design (spec `docs/superpowers/specs/")
     out.append("//! 2026-08-21-terminus-font-design.md` §2/§6): sizes 12/16 (cell width <= 8)")
-    out.append("//! store one `u8` per bitmap row ([`GlyphRows::Narrow`]); sizes 20/24/32 (cell")
-    out.append("//! width 9-16) store one `u16` per row ([`GlyphRows::Wide`]) -- byte-tight at")
-    out.append("//! rest, widened to a uniform `u16` only at the `text::terminus::TerminusFont`")
-    out.append("//! lookup boundary (a free `as u16` cast), not in this file's own storage.")
+    out.append("//! use one `u8` per bitmap row ([`GlyphRows::Narrow`]); sizes 20/24/32 (cell")
+    out.append("//! width 9-16) use one `u16` per row ([`GlyphRows::Wide`]), widened to a")
+    out.append("//! uniform `u16` only at the `text::terminus::TerminusFont` lookup boundary.")
     out.append("//!")
     out.append("//! [`lookup`] is total over all of `char`: any scalar outside the 191-glyph")
-    out.append("//! subset returns a small hollow-box fallback glyph at the resolved bucket's")
-    out.append("//! own cell size, rather than panicking or vanishing -- the same \"never")
-    out.append("//! vanish\" contract `text::glyphs::lookup` (font8x8, this file's predecessor)")
-    out.append("//! already guaranteed.")
+    out.append("//! subset returns a small hollow-box fallback glyph (this project's own, not")
+    out.append("//! protolith's) at the resolved bucket's own cell size, rather than panicking")
+    out.append("//! or vanishing -- the same \"never vanish\" contract `text::glyphs::lookup`")
+    out.append("//! (font8x8, this file's predecessor) already guaranteed.")
     out.append("")
     out.append("use crate::style::computed::FontWeight;")
+    out.append("use protolith::font::Terminus;")
+    out.append("use std::sync::LazyLock;")
     out.append("")
     out.append("/// The 5 embedded pixel-size buckets, ascending -- index `i` here lines up")
     out.append("/// with `TABLES[i]` and `FALLBACKS[i]`. The single source of truth for which")
@@ -333,7 +341,7 @@ def generate(bdf_dir: Path, strict: bool) -> str:
     out.append("    pub rows: GlyphRows,")
     out.append("}")
     out.append("")
-    out.append("\n\n".join(size_blocks))
+    out.append(size12_bold_block)
     out.append("")
     out.append(f"/// Fallback (hollow-box) rows, one per size bucket -- see")
     out.append("/// `tools/gen-terminus-glyphs.py`'s `fallback_rows` for the shape's derivation.")
@@ -342,12 +350,51 @@ def generate(bdf_dir: Path, strict: bool) -> str:
         out.append(f"    {e},")
     out.append("];")
     out.append("")
-    out.append(f"/// `TABLES[size_bucket_index][weight_index]` -- `weight_index` is 0 for")
+    out.append("/// Convert one protolith row (MSB = leftmost pixel, `ceil(w/8)` bytes) to this")
+    out.append("/// project's LSB-leftmost row value: `u8::reverse_bits` for one-byte rows,")
+    out.append("/// big-endian `u16` then `reverse_bits` for two-byte rows.")
+    out.append("fn convert_glyph(font: &Terminus, ch: char, cell_w: u8, cell_h: u8) -> GlyphRows {")
+    out.append("    let bytes = font.glyph(ch).expect(\"protolith Terminus covers the 191-glyph subset\");")
+    out.append("    if cell_w <= 8 {")
+    out.append("        assert_eq!(bytes.len(), cell_h as usize);")
+    out.append("        let rows: Vec<u8> = bytes.iter().map(|b| b.reverse_bits()).collect();")
+    out.append("        GlyphRows::Narrow(Box::leak(rows.into_boxed_slice()))")
+    out.append("    } else {")
+    out.append("        assert_eq!(bytes.len(), 2 * cell_h as usize);")
+    out.append("        let rows: Vec<u16> = bytes")
+    out.append("            .chunks_exact(2)")
+    out.append("            .map(|c| u16::from_be_bytes([c[0], c[1]]).reverse_bits())")
+    out.append("            .collect();")
+    out.append("        GlyphRows::Wide(Box::leak(rows.into_boxed_slice()))")
+    out.append("    }")
+    out.append("}")
+    out.append("")
+    out.append("/// Build one size/weight table from protolith, once. The row slices are leaked")
+    out.append("/// (`'static`): [`TABLES`] is built once per process and lives as long as it.")
+    out.append("fn from_protolith(font: &Terminus, cell_w: u8, cell_h: u8) -> SizeWeightTable {")
+    out.append("    let build = |range: std::ops::RangeInclusive<u32>| -> &'static [GlyphRows] {")
+    out.append("        let rows: Vec<GlyphRows> = range")
+    out.append("            .map(|c| convert_glyph(font, char::from_u32(c).unwrap(), cell_w, cell_h))")
+    out.append("            .collect();")
+    out.append("        Box::leak(rows.into_boxed_slice())")
+    out.append("    };")
+    out.append("    SizeWeightTable { cell_w, cell_h, ascii: build(0x20..=0x7E), latin1: build(0xA0..=0xFF) }")
+    out.append("}")
+    out.append("")
+    out.append("/// `TABLES[size_bucket_index][weight_index]` -- `weight_index` is 0 for")
     out.append("/// [`FontWeight::Normal`], 1 for [`FontWeight::Bold`] (see [`weight_index`]).")
-    out.append(f"pub const TABLES: [[SizeWeightTable; 2]; {len(SIZES)}] = [")
-    for (normal_expr, bold_expr) in table_rows:
-        out.append(f"    [{normal_expr}, {bold_expr}],")
-    out.append("];")
+    out.append("/// Built once, at first use, from protolith (12 px bold from this file's own")
+    out.append("/// `SIZE12_BOLD_*` tables).")
+    out.append(f"pub static TABLES: LazyLock<[[SizeWeightTable; 2]; {len(SIZES)}]> = LazyLock::new(|| [")
+    for size, (cw, ch) in zip(SIZES, CELL_DIMS):
+        normal = f"from_protolith(&Terminus::REGULAR_{size}, {cw}, {ch})"
+        if size == 12:
+            bold = (f"SizeWeightTable {{ cell_w: {cw}, cell_h: {ch}, "
+                    "ascii: &SIZE12_BOLD_ASCII, latin1: &SIZE12_BOLD_LATIN1 }")
+        else:
+            bold = f"from_protolith(&Terminus::BOLD_{size}, {cw}, {ch})"
+        out.append(f"    [{normal}, {bold}],")
+    out.append("]);")
     out.append("")
     out.append("fn weight_index(weight: FontWeight) -> usize {")
     out.append("    match weight {")
@@ -405,7 +452,7 @@ def generate(bdf_dir: Path, strict: bool) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--bdf-dir", required=True, type=Path, help="directory containing ter-uNN{n,b}.bdf")
+    parser.add_argument("--bdf-dir", required=True, type=Path, help="directory containing ter-u12b.bdf (the only file read)")
     parser.add_argument("--out", required=True, type=Path, help="output path for the generated Rust file")
     parser.add_argument("--no-strict", dest="strict", action="store_false", help="skip the BBX==FONTBOUNDINGBOX sanity check (not recommended)")
     args = parser.parse_args()

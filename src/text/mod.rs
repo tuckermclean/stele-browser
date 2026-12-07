@@ -6,8 +6,9 @@
 //! [`terminus::TerminusFont`] is now the sole `Metrics` implementer and
 //! glyph source everywhere Stele renders text (tty, fb/raster, chrome,
 //! `--dump-png`) — a real, embedded, 191-glyph subset of Terminus Font
-//! (OFL-1.1), 5 pixel sizes x 2 weights, generated from upstream BDF sources
-//! by `tools/gen-terminus-glyphs.py` into [`terminus_glyphs`]. Shaping-free:
+//! (OFL-1.1), 5 pixel sizes x 2 weights, read from protolith's Terminus
+//! (all but 12 px bold) and from a table generated from upstream BDF sources
+//! by `tools/gen-terminus-glyphs.py` (12 px bold) in [`terminus_glyphs`]. Shaping-free:
 //! Latin-1/UTF-8 advance widths, no complex-script shaping — the inline
 //! engine (P6) breaks lines given these advances. Still monospace (matches
 //! tty cells); proportional fonts remain a later refinement.
