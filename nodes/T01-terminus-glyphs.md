@@ -56,8 +56,8 @@ none: imported
 - **T01-AC-5** — Every size and weight has 95 ASCII and 96 Latin-1 entries, and every glyph but the space and NBSP lights at least one pixel. *Verify:* `cargo test --locked --jobs 2 --lib text::terminus_glyphs_tests::every_table_entry_is_present_and_non_degenerate -- --test-threads=2` exits 0.
 - **T01-AC-6** — `lookup` is total over `size_px`: for 0, -1, 1000, NaN, ±infinity and 18.5 it returns one of the five cell heights and a cell width from 1 to 16, without a panic. *Verify:* `cargo test --locked --jobs 2 --lib text::terminus_glyphs_tests::lookup_is_total_over_unusual_size_px -- --test-threads=2` exits 0.
 - **T01-AC-7** — The Terminus OFL-1.1 text in `third_party/terminus-font/OFL.TXT` is embedded in the `about:attestations` page. *Verify:* `cargo test --locked --jobs 2 --lib fetch::about::tests::attestations_page_embeds_ofl_verbatim -- --test-threads=2` exits 0.
-- **T01-AC-8** — `tools/gen-terminus-glyphs.py` reproduces `src/text/terminus_glyphs.rs` from the pinned 4.49.1 BDF sources, and with `--strict` aborts on a glyph whose bounding box differs from the font's or on a missing required glyph. *Verify:* unpinned (nothing runs the generator; the BDF sources are not committed).
-- **T01-AC-9** — The fallback box of the 20, 24 and 32px buckets has the same 1-pixel-inset hollow shape. *Verify:* unpinned.
+- **T01-AC-8** — `tools/gen-terminus-glyphs.py` reproduces `src/text/terminus_glyphs.rs` from the pinned 4.49.1 BDF sources, and with `--strict` aborts on a glyph whose bounding box differs from the font's or on a missing required glyph. *Verify:* superseded by T04-AC-4.
+- **T01-AC-9** — The fallback box of the 20, 24 and 32px buckets has the same 1-pixel-inset hollow shape. *Verify:* `cargo test --locked --jobs 2 --lib text::terminus_glyphs_tests::fallback_box_at_the_20_24_32px_buckets_is_the_1px_inset_hollow_box -- --test-threads=2` exits 0.
 
 ## Risks
 
