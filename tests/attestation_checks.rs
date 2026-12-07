@@ -1097,3 +1097,326 @@ fn b07_ac1_vendor_check_fails_when_the_checksums_file_is_missing() {
     fs::remove_file(&fx.sums).unwrap();
     fx.expect_fail("vendor-checksums.txt", "B07-AC-1 missing checksums file");
 }
+
+// ===========================================================================
+// B07-AC-6 wiring: accept.sh --attest-only, exit-code reporting, metadata from
+// the vendored tree, a vendored directory without a checksum file, and the
+// workflow's structure (the CI run itself is recorded evidence).
+
+const BIN_REL: &str = "target/i486-monolith-linux-musl/release/stele";
+
+/// A scratch accept.sh whose three check scripts are stubs: each prints the
+/// one-line output that goes with its exit code (nothing for other codes) and
+/// exits with it. `python3` is the system one; `cargo` is a stub that records
+/// its argv (one argument per line, `--` between calls) in `<root>/cargo.argv`
+/// and answers `metadata` with `{}`. `ci/ensure-audit-tools.sh` leaves
+/// `<root>/ensure.ran` when it runs. `src/dom/ast.rs` holds a `script` variant,
+/// so a covenant check that ran would FAIL.
+fn attest_scratch(name: &str, rcs: [i32; 3], with_bin: bool) -> Scratch {
+    let s = Scratch::new(name);
+    symlink(sys_tool("python3").expect("python3"), s.bin.join("python3")).unwrap();
+    s.ast("pub enum Node { Script }\n");
+    for (file, label, rc) in [
+        ("check-vendor.py", "A6 vendor", rcs[0]),
+        ("check-provenance.py", "A6 provenance", rcs[1]),
+        ("check-audit.py", "A6 audit", rcs[2]),
+    ] {
+        let line = match rc {
+            0 => format!("PASS {label}: stub"),
+            1 => format!("FAIL {label}: stub part"),
+            3 => format!("PENDING {label}: stub"),
+            _ => String::new(),
+        };
+        let print = if line.is_empty() { String::new() } else { format!("print({line:?})\n") };
+        write_exec(&s.root.join("ci").join(file), &format!("import sys\n{print}sys.exit({rc})\n"));
+    }
+    write_exec(
+        &s.root.join("ci/ensure-audit-tools.sh"),
+        "#!/bin/sh\n: > \"$(dirname \"$0\")/../ensure.ran\"\nexit 0\n",
+    );
+    let argv = s.root.join("cargo.argv");
+    write_exec(
+        &s.bin.join("cargo"),
+        &format!(
+            "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> {p}; done\nprintf '%s\\n' -- >> {p}\n\
+case \"$*\" in *metadata*) echo '{{}}' ;; esac\nexit 0\n",
+            p = argv.display()
+        ),
+    );
+    if with_bin {
+        let b = s.root.join(BIN_REL);
+        fs::create_dir_all(b.parent().unwrap()).unwrap();
+        fs::write(b, "not an elf\n").unwrap();
+    }
+    s
+}
+
+fn a6_status_lines(lines: &[String]) -> Vec<&String> {
+    lines
+        .iter()
+        .filter(|l| l.starts_with("PASS ") || l.starts_with("FAIL ") || l.starts_with("····"))
+        .collect()
+}
+
+fn attest_only(name: &str, rcs: [i32; 3], want_accept: bool, ctx: &str) -> Vec<String> {
+    let s = attest_scratch(name, rcs, true);
+    let (lines, code) = s.run(&["--attest-only"]);
+    let st = a6_status_lines(&lines);
+    assert_eq!(st.len(), 3, "{ctx}: want exactly the three A6 status lines: {lines:#?}");
+    for (l, label) in st.iter().zip(["A6 vendor:", "A6 provenance:", "A6 audit:"]) {
+        assert!(l.contains(label), "{ctx}: want {label} in {l:?}: {lines:#?}");
+    }
+    for label in ["A1", "A2", "A3", "A4", "A5", "A5x", "A5z", "A7"] {
+        assert!(
+            !lines.iter().any(|l| l.contains(&format!("{label}:")) || l.contains(&format!("{label} "))),
+            "{ctx}: --attest-only printed a {label} line: {lines:#?}"
+        );
+    }
+    for other in ["A6a", "A6 covenant", "A6 audit tooling"] {
+        assert!(find(&lines, other).is_empty(), "{ctx}: --attest-only printed a {other} line: {lines:#?}");
+    }
+    assert!(!s.root.join("ensure.ran").exists(), "{ctx}: --attest-only ran ci/ensure-audit-tools.sh");
+    let last = lines.last().expect("no output");
+    let want = if want_accept { "ACCEPT (--attest-only)" } else { "REJECT (--attest-only)" };
+    assert!(last.starts_with(want), "{ctx}: last line {last:?}, want {want}: {lines:#?}");
+    assert_eq!(code, if want_accept { 0 } else { 1 }, "{ctx}: exit code: {lines:#?}");
+    lines
+}
+
+#[test]
+fn b07_ac6_attest_only_accepts_when_the_three_checks_pass() {
+    let lines = attest_only("ac6-ao-pass", [0, 0, 0], true, "B07-AC-6 all PASS");
+    assert!(a6_status_lines(&lines).iter().all(|l| l.starts_with("PASS ")), "{lines:#?}");
+}
+
+#[test]
+fn b07_ac6_attest_only_accepts_when_the_checks_are_pending() {
+    let lines = attest_only("ac6-ao-pend", [3, 3, 3], true, "B07-AC-6 all PENDING");
+    assert!(a6_status_lines(&lines).iter().all(|l| l.starts_with("····")), "{lines:#?}");
+}
+
+#[test]
+fn b07_ac6_attest_only_rejects_when_the_vendor_check_fails() {
+    attest_only("ac6-ao-fv", [1, 0, 0], false, "B07-AC-6 vendor FAIL");
+}
+
+#[test]
+fn b07_ac6_attest_only_rejects_when_the_provenance_check_fails() {
+    attest_only("ac6-ao-fp", [0, 1, 0], false, "B07-AC-6 provenance FAIL");
+}
+
+#[test]
+fn b07_ac6_attest_only_rejects_when_the_audit_check_fails() {
+    attest_only("ac6-ao-fa", [0, 0, 1], false, "B07-AC-6 audit FAIL");
+}
+
+#[test]
+fn b07_ac6_accept_sh_maps_check_exit_codes_to_pass_fail_or_pending() {
+    for (idx, label) in ["A6 vendor", "A6 provenance", "A6 audit"].iter().enumerate() {
+        for rc in [0, 1, 3, 126, 127, 2, 4] {
+            let mut rcs = [3, 3, 3];
+            rcs[idx] = rc;
+            let s = attest_scratch(&format!("ac6-rc{idx}-{rc}"), rcs, idx == 1);
+            let (lines, _code) = s.run(&[]);
+            let hits = find(&lines, &format!("{label}:"));
+            assert_eq!(hits.len(), 1, "B07-AC-6: want one {label} line for exit {rc}: {lines:#?}");
+            let l = hits[0];
+            match rc {
+                0 => assert!(l.starts_with("PASS "), "B07-AC-6: {label} exit 0 -> PASS, got {l:?}"),
+                1 => assert!(l.starts_with("FAIL "), "B07-AC-6: {label} exit 1 -> FAIL, got {l:?}"),
+                3 | 126 | 127 => assert!(l.starts_with("····"), "B07-AC-6: {label} exit {rc} -> PENDING, got {l:?}"),
+                _ => {
+                    assert!(
+                        l.starts_with(&format!("FAIL A6 {}", &label[3..])) || l.starts_with("FAIL ") && l.contains(label),
+                        "B07-AC-6: {label} exit {rc} -> FAIL, got {l:?}"
+                    );
+                    assert!(l.contains(&rc.to_string()), "B07-AC-6: the FAIL line must name exit {rc}: {l:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn b07_ac6_provenance_metadata_reads_the_vendored_tree_when_it_has_a_config() {
+    let s = attest_scratch("ac6-meta", [0, 0, 0], true);
+    fs::create_dir_all(s.root.join("vendor")).unwrap();
+    fs::write(s.root.join("vendor/cargo-config.toml"), "[source.crates-io]\nreplace-with = \"vendored-sources\"\n").unwrap();
+    let _ = s.run(&["--attest-only"]);
+    let argv = fs::read_to_string(s.root.join("cargo.argv")).expect("accept.sh never ran cargo");
+    let calls: Vec<Vec<&str>> = argv
+        .split("\n--\n")
+        .map(|c| c.lines().filter(|l| *l != "--").collect::<Vec<_>>())
+        .filter(|c| c.contains(&"metadata"))
+        .collect();
+    assert!(!calls.is_empty(), "B07-AC-6: no `cargo metadata` call: {argv:?}");
+    for c in &calls {
+        assert!(
+            c.windows(2).any(|w| w == ["--config", "vendor/cargo-config.toml"]),
+            "B07-AC-6: cargo metadata must get `--config vendor/cargo-config.toml`: {c:?}"
+        );
+    }
+}
+
+#[test]
+fn b07_ac6_provenance_metadata_has_no_config_without_a_vendored_tree() {
+    let s = attest_scratch("ac6-nometa", [0, 0, 0], true);
+    let _ = s.run(&["--attest-only"]);
+    let argv = fs::read_to_string(s.root.join("cargo.argv")).expect("accept.sh never ran cargo");
+    assert!(argv.lines().any(|l| l == "metadata"), "B07-AC-6: no `cargo metadata` call: {argv:?}");
+    assert!(!argv.lines().any(|l| l == "--config"), "B07-AC-6: --config without vendor/cargo-config.toml: {argv:?}");
+}
+
+#[test]
+fn b07_ac1_vendor_check_fails_on_a_vendored_directory_without_a_checksum_file() {
+    let fx = VendorFx::new("ac1-nocksum");
+    let d = fx.vendor.join("sneaky-9.9.9");
+    fs::create_dir_all(&d).unwrap();
+    fs::write(d.join("Cargo.toml"), "[package]\nname = \"sneaky\"\n").unwrap();
+    fx.expect_fail("sneaky-9.9.9", "B07-AC-1 directory without .cargo-checksum.json");
+}
+
+#[test]
+fn b07_ac1_vendor_check_ignores_hidden_directories() {
+    let fx = VendorFx::new("ac1-hidden");
+    fs::create_dir_all(fx.vendor.join(".hidden")).unwrap();
+    fx.check().expect("PASS", "vendor", 0, "B07-AC-1 hidden directory");
+}
+
+// --- the workflow, read as text -------------------------------------------
+
+fn wf_lines() -> Vec<String> {
+    let p = concat!(env!("CARGO_MANIFEST_DIR"), "/.github/workflows/m0-acceptance.yml");
+    fs::read_to_string(p)
+        .expect("read m0-acceptance.yml")
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#') && !l.trim().is_empty())
+        .map(|l| l.to_string())
+        .collect()
+}
+
+fn wf_indent(l: &str) -> usize {
+    l.len() - l.trim_start().len()
+}
+
+/// The `build` job: (job-level lines before `steps:`, steps as joined text).
+fn wf_build() -> (String, Vec<String>) {
+    let lines = wf_lines();
+    let jobs = lines.iter().position(|l| l.trim_end() == "jobs:").expect("jobs:");
+    let body: Vec<&String> = lines[jobs + 1..].iter().take_while(|l| wf_indent(l) > 0).collect();
+    let start = body.iter().position(|l| wf_indent(l) == 2 && l.trim() == "build:").expect("job build");
+    let job: Vec<&String> = body[start + 1..].iter().take_while(|l| wf_indent(l) > 2).cloned().collect();
+    let steps_at = job.iter().position(|l| l.trim_end() == "    steps:").expect("steps:");
+    let head = job[..steps_at].iter().map(|l| l.as_str()).collect::<Vec<_>>().join("\n");
+    let mut steps: Vec<String> = Vec::new();
+    for l in &job[steps_at + 1..] {
+        if wf_indent(l) == 6 && l.trim_start().starts_with("- ") {
+            steps.push(l.to_string());
+        } else if let Some(cur) = steps.last_mut() {
+            cur.push('\n');
+            cur.push_str(l);
+        }
+    }
+    (head, steps)
+}
+
+fn wf_i486(steps: &[String]) -> usize {
+    let hits: Vec<usize> = (0..steps.len())
+        .filter(|&i| steps[i].contains("cargo build --release") && steps[i].contains("i486-monolith-linux-musl.json"))
+        .collect();
+    assert_eq!(hits.len(), 1, "B07-AC-6: want exactly one i486 build step, found {}", hits.len());
+    hits[0]
+}
+
+fn squash(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn never_ignores_failure(step: &str, ctx: &str) {
+    assert!(!step.contains("|| true"), "{ctx}: the step must not swallow a failure with `|| true`:\n{step}");
+    assert!(!step.contains("continue-on-error"), "{ctx}: the step must not set continue-on-error:\n{step}");
+}
+
+#[test]
+fn b07_ac6_workflow_vendors_before_the_i486_build() {
+    let (_, steps) = wf_build();
+    let b = wf_i486(&steps);
+    let i = (0..steps.len()).find(|&i| steps[i].contains("ci/vendor.sh")).expect("B07-AC-6: no build step runs ci/vendor.sh");
+    assert!(i < b, "B07-AC-6: ci/vendor.sh (step {i}) must run before the i486 build (step {b})");
+    never_ignores_failure(&steps[i], "B07-AC-6 vendor");
+}
+
+#[test]
+fn b07_ac6_workflow_bootstraps_the_audit_tools_before_the_i486_build_and_fails_on_error() {
+    let (_, steps) = wf_build();
+    let b = wf_i486(&steps);
+    let i = (0..steps.len())
+        .find(|&i| steps[i].contains("ci/ensure-audit-tools.sh"))
+        .expect("B07-AC-6: no build step runs ci/ensure-audit-tools.sh");
+    assert!(i < b, "B07-AC-6: ensure-audit-tools (step {i}) must run before the i486 build (step {b})");
+    let t = &steps[i];
+    let env_one = t.contains("STELE_BOOTSTRAP_AUDIT_TOOLS=1")
+        || t.lines().any(|l| {
+            let l = l.trim();
+            l.starts_with("STELE_BOOTSTRAP_AUDIT_TOOLS:")
+                && matches!(l["STELE_BOOTSTRAP_AUDIT_TOOLS:".len()..].trim(), "1" | "\"1\"" | "'1'")
+        });
+    assert!(env_one, "B07-AC-6: the step must set STELE_BOOTSTRAP_AUDIT_TOOLS=1:\n{t}");
+    assert!(t.contains("set -e"), "B07-AC-6: the run block must `set -e` so a non-zero exit fails the job:\n{t}");
+    never_ignores_failure(t, "B07-AC-6 audit tools");
+}
+
+#[test]
+fn b07_ac6_workflow_builds_i486_through_cargo_auditable_offline_from_the_vendor_tree() {
+    let (_, steps) = wf_build();
+    let t = &steps[wf_i486(&steps)];
+    let flat = squash(t);
+    let def = "cargo() { command cargo auditable \"$@\"; }";
+    let def_at = flat.find(def).unwrap_or_else(|| panic!("B07-AC-6: the i486 step must define `{def}`:\n{t}"));
+    let build_at = flat.find("cargo build --release").unwrap();
+    assert!(def_at < build_at, "B07-AC-6: the cargo() function must be defined before `cargo build --release`:\n{t}");
+    let ls: Vec<&str> = t.lines().collect();
+    let at = ls.iter().position(|l| l.contains("cargo build --release")).unwrap();
+    let mut cmd = String::new();
+    for (k, l) in ls[at..].iter().enumerate() {
+        cmd.push_str(l.trim_end_matches('\\'));
+        cmd.push(' ');
+        if !l.trim_end().ends_with('\\') || k > 20 {
+            break;
+        }
+    }
+    let cmd = squash(&cmd);
+    for want in ["--offline", "--locked", "--config vendor/cargo-config.toml"] {
+        assert!(cmd.contains(want), "B07-AC-6: the build command must pass {want}: {cmd:?}");
+    }
+}
+
+#[test]
+fn b07_ac6_workflow_prints_the_dep_v0_size_and_fails_when_the_section_is_absent() {
+    let (_, steps) = wf_build();
+    let b = wf_i486(&steps);
+    let i = (b + 1..steps.len())
+        .find(|&i| steps[i].contains(".dep-v0"))
+        .expect("B07-AC-6: no step after the i486 build mentions .dep-v0");
+    let t = &steps[i];
+    never_ignores_failure(t, "B07-AC-6 .dep-v0 size");
+    assert!(
+        ["wc -c", "size", "stat ", "readelf", "ls -l"].iter().any(|k| t.contains(k)),
+        "B07-AC-6: the step must print the section's size:\n{t}"
+    );
+    assert!(
+        ["exit 1", "exit 2", "test -s", "[ -s ", "[[ -s "].iter().any(|k| t.contains(k)),
+        "B07-AC-6: the step must fail when the section is absent:\n{t}"
+    );
+}
+
+#[test]
+fn b07_ac6_workflow_runs_accept_attest_only_after_the_i486_build() {
+    let (head, steps) = wf_build();
+    assert!(!head.contains("continue-on-error"), "B07-AC-6: the build job must not continue on error:\n{head}");
+    let b = wf_i486(&steps);
+    let i = (b + 1..steps.len())
+        .find(|&i| steps[i].contains("./accept.sh --attest-only"))
+        .expect("B07-AC-6: no step after the i486 build runs ./accept.sh --attest-only");
+    never_ignores_failure(&steps[i], "B07-AC-6 attest-only");
+}
