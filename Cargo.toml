@@ -28,8 +28,8 @@ png = "0.17"
 # UnixStream fd at once, which a single blocking stdin read can't do.
 rustix = { version = "1.1.4", default-features = false, features = ["termios", "std", "event"] }
 # R07 (D78 / issue #131): protolith, the X11 window backend, pinned to ONE
-# full commit (never a branch or tag); only the `x11` feature for now.
-protolith = { git = "https://github.com/tuckermclean/protolith", rev = "b95c26d6453ee53b01caf8d1acebc2d65a07a7c8", default-features = false, features = ["x11"] }
+# full commit (never a branch or tag); features `x11` and `fbdev` (R08).
+protolith = { git = "https://github.com/tuckermclean/protolith", rev = "b95c26d6453ee53b01caf8d1acebc2d65a07a7c8", default-features = false, features = ["x11", "fbdev"] }
 # Trimmed to what block.rs/inline.rs actually use (charter §158: block flow
 # = degenerate column flex + flexbox, PLUS real CSS Grid as of packet/
 # css-grid below). Default features also pull `calc` and
