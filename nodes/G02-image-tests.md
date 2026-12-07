@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| done | I01, I02, I03, F01, F02, D02, S06, S07, S08, L01, L05, R01, R03, B02, H05 | G07 | M |
+| done | I01, I02, I03, F01, F02, D02, S06, S07, S08, L01, L05, R01, R03, B02, H05 | B08, G07 | M |
 
 **Owns:** `tests/img_*.rs`, `tests/local_img_loading.rs`, `tests/images_golden.rs`, `tests/bg_image_golden.rs`, `tests/gen_images_fixtures.rs`, `tests/gen_bg_image_fixture.rs`, `fixtures/images*`, `fixtures/p4-*`, `fixtures/bg-*`, `fixtures/data-img.html`, `fixtures/object-*`, `fixtures/image-map-navbar.*`, `goldens/images.png`, `goldens/bg-image.png`, `goldens/data-img.png`, `goldens/object-*`
 

@@ -57,6 +57,10 @@ and is behind on these (it also calls the A6 ceremony A7).
 5. **H08, animated GIFs in the X11 window** (issue #119), written once on protolith's X11 and on H06's cache.
 6. **B06, the builder pin** and the audit-tool image layer (issue #120), then **B07, the A6 attestation
    ceremony** (issue #118), so protolith enters C8 once.
+7. **The first-paint race against Netscape 4** (issue #142, decision D8), the emulated rehearsal of charter M7:
+   **B08** builds the harness and records the "before" race on the build from `35e2a98`, before the migration,
+   once The Monolith publishes a release with its low-memory kernel (themonolith's B04); **B09** races the
+   build after the migration once R10 and H07 have merged.
 
 Each of these becomes a node once an issue asks for it: **cookie-jar file persistence** (charter C6: the jar
 exists and is wired into HTTP; it is not saved across invocations); **rendering fidelity nits** (`&nbsp;` as a
@@ -155,6 +159,33 @@ headings:
   vendored copy in a committed `ci/vendor-checksums.txt`, and the vendor check compares the build-time `vendor/`
   with both. Rejected: checking the std crates against the pinned toolchain's own `Cargo.lock` and a git package
   against a fresh checkout of its commit, committing nothing new.
+
+- **D8. The first-paint race's setup: decided** (the owner's answers on issue #142, 2026-12-03). The race is
+  local, not in CI, and timed by the guest's clock, so a busy host does not stretch it. The settings, which B08
+  and B09 share:
+  - **Netscape.** Navigator 4.08 races. If it does not start on the woody runtime kit, Communicator 4.8 races
+    instead, with the reason recorded.
+  - **Inputs.** The inputs that are not free software, and the "before" binary, are kept in
+    `~/.local/share/stele-race/` and passed as environment variables. None is committed, and the record gives
+    each one's sha256. The Monolith ISO is the ISO asset of the newest release of The Monolith whose tag
+    contains its B04 `lowmem-kernel`, checked against that release's `SHA256SUMS` (the owner's answer on
+    issue #142, 2026-12-07); B08 waits for that release. The Netscape kit image is never attached itself:
+    each boot gets a fresh copy, so its sha256 holds across runs.
+  - **Emulator.** 86Box 6.0 with the `v6.0` ROM set as its release zip, the versions phonolite pins, set up
+    like phonolite's bench: an ASUS 486SP3G with its CMOS committed as an `.nvr`,
+    under Xvfb, with an i486DX2/66 CPU. The video card gives 800×600×16 through a VBE 2.0 linear framebuffer,
+    or else both browsers race at 640×480×16 and the record says why.
+  - **Memory.** Both browsers race at 32 MB with no swap. Stele gets a 16 MB row too if the low-memory
+    kernel boots at 16 MB.
+  - **Pages and runs.** The pages are `basic`, `kitchen-sink`, `tables` and `images`, opened as `file://`
+    URLs, with five cold and five warm runs each.
+  - **Detection.** One in-guest detector serves both browsers, checked against hand-checked captures
+    before any timed run.
+  - **The records.** B08 and B09 each keep their own record, with fixed section headings. Each gives the
+    median and the spread, and no verdict on K1.
+
+  Rejected: racing at 24 MB or 16 MB with swap (mostly a timing of the emulated disk); QEMU (not
+  timing-faithful); one node that waits for the whole migration.
 
 ## 7. Conventions
 
