@@ -789,9 +789,9 @@ else
   # this packet's own brief).
   #
   # NOTE (scope, future packet): this audits RAW, pre-quantization computed
-  # colors -- it does NOT re-check contrast after `backend::fb::
-  # convert_to_fb_bytes`'s palette quantization (the `--render-fb`
-  # framebuffer path), which could in principle nudge a borderline-
+  # colors -- it does NOT re-check contrast after the framebuffer
+  # conversion's palette quantization (`--render-fb` through
+  # `protolith::fbdev`), which could in principle nudge a borderline-
   # compliant color across the threshold on very low-color-depth hardware.
   # Auditing post-quantization is a reasonable follow-up, not this packet's
   # job (brief scope).
