@@ -117,7 +117,7 @@ nodes:
     name: terminus-glyphs
     deps: [S02]
     track: done
-    status: imported
+    status: pinned
     owns: ["src/text/terminus_glyphs.rs", "src/text/terminus_glyphs_tests.rs", "tools/gen-terminus-glyphs.py", "third_party/"]
     summary: "The embedded font: the generated 191-glyph Terminus 4.49.1 subset (ASCII and Latin-1, 12/16/20/24/32px, normal and bold) with lookup and its hollow-box fallback, the BDF generator, the hand-checked table tests, and the OFL-1.1 license and attribution."
   - id: T02
