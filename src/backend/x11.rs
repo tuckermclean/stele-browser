@@ -110,8 +110,7 @@ pub fn coalesce(intents: Vec<XIntent>) -> Vec<XIntent> {
 /// `image_map::hit_test_scaled` resolves an `<area href>` under the point)
 /// whose region contains document-space point `(x, y)` (document space:
 /// unscrolled — the caller adds the current scroll offset to the
-/// window-space click before calling this, exactly like `backend::fb`'s
-/// callers add nothing because fb has no scroll). "Topmost" = LAST matching
+/// window-space click before calling this). "Topmost" = LAST matching
 /// fragment in paint order (later-painted fragments sit visually on top of
 /// earlier ones, same convention `raster::paint` already paints in) — for
 /// the common case of non-overlapping interactive regions this is just

@@ -246,13 +246,6 @@ nodes:
     status: imported
     owns: ["src/backend/raster.rs"]
     summary: "The pixel painter behind --dump-png, --render-fb and --x11: backgrounds, tiled background images, solid borders, text with contrast repair against effective_background, images, gap synthesis, paint_at's scroll offset with fixed fragments, and encode_png."
-  - id: R04
-    name: framebuffer
-    deps: [R01]
-    track: done
-    status: imported
-    owns: ["src/backend/fb.rs"]
-    summary: "The Linux framebuffer output of --render-fb, std only: geometry from sysfs, BGRX 32 bpp and RGB565 16 bpp conversion with stride padding and clipping, and one sequential write to the device."
   - id: R05
     name: browser-chrome
     deps: [S02, T03, R01]
@@ -297,7 +290,7 @@ nodes:
     summary: "The pure core of the terminal shell: Page with its focusables and hit test, ViewState, the key and xterm SGR mouse parser, the gpm records, apply_key and apply_mouse (scroll, focus, follow, submit, text-field editing), History and render_frame with the highlight and status line."
   - id: H05
     name: stele-binary
-    deps: [H01, H03, H04, D01, D02, F01, S03, S05, S06, S07, S08, T02, I01, I02, I03, L01, L05, R01, R02, R03, R04, R05, R06]
+    deps: [H01, H03, H04, D01, D02, F01, S03, S05, S06, S07, S08, T02, I01, I02, I03, L01, L05, R01, R02, R03, R05, R06]
     track: done
     status: imported
     owns: ["src/main.rs"]
@@ -383,7 +376,7 @@ nodes:
     summary: "Stele depends on protolith pinned to one commit and its --x11 window, events, keyboard and presentation use protolith::x11; Stele's own X11 client code is deleted, and src/backend/x11.rs keeps only Stele's glue (intents and the page's pixel hit test)."
   - id: R08
     name: protolith-fbdev
-    deps: [B01, R02, R04, R07, H05]
+    deps: [B01, R02, R07, H05]
     track: render
     owns: ["tests/render_fb.rs"]
     summary: "--render-fb draws through protolith::fbdev, and src/backend/fb.rs, Stele's own framebuffer code, is deleted."

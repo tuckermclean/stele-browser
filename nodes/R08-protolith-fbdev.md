@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| render | B01, R02, R04, R07, H05 | H07 | M |
+| render | B01, R02, R07, H05 | H07 | M |
 
 **Owns:** `tests/render_fb.rs`
 **Resolves:** #131
@@ -45,7 +45,8 @@ the `--x11` path no longer uses `fb.rs`'s conversion, so `--render-fb` is its la
 
 - **Frozen test lines.** `fb.rs`'s 21 in-module tests go with it; as issue #131 sets, the PR names each
   removed test with the protolith test that covers the same behaviour, for the owner's approval on the node PR.
-  R04's criteria that cite them become history.
+  R04, whose only file was `fb.rs`, is retired with it: its entry and node spec are removed and git history
+  keeps them.
 - protolith converts from `0x00RRGGBB` or RGBA; Stele's `MemSurface` is RGBA with straight alpha, opaque after
   painting. The bytes on the device must match today's, which the test checks against the PNG render.
 - Size: a small saving or none (one framebuffer path instead of two), measured from CI's A2 line.
