@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| render | B01, R02, R07, H05 | H07 | M |
+| render | B01, R02, R07, H05 | H07, R11 | M |
 
 **Owns:** `tests/render_fb.rs`
 **Resolves:** #131

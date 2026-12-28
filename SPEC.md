@@ -57,6 +57,8 @@ and is behind on these (it also calls the A6 ceremony A7).
 5. **H08, animated GIFs in the X11 window** (issue #119), written once on protolith's X11 and on H06's cache.
 6. **B06, the builder pin** and the audit-tool image layer (issue #120), then **B07, the A6 attestation
    ceremony** (issue #118), so protolith enters C8 once.
+7. **R11, the Lodestone host** (issue #161). Compare the same local and HTTP pages in the X11 window
+   and headless PNG path. Keep the migration opt-in pending the charter, fixture, memory and size review.
 
 Each of these becomes a node once an issue asks for it: **cookie-jar file persistence** (charter C6: the jar
 exists and is wired into HTTP; it is not saved across invocations); **rendering fidelity nits** (`&nbsp;` as a

@@ -420,3 +420,9 @@ nodes:
     track: build
     owns: ["tests/attestation_checks.rs"]
     summary: "Charter C8's ceremony: crates vendored at build time against committed checksums, a cargo-auditable i486 binary, and cargo audit, each checked by accept.sh as PASS, FAIL or PENDING; a git package passes only when its lock source pins a full commit and its vendored copy matches it."
+  - id: R11
+    name: lodestone-view
+    deps: [B01, B02, B03, H01, H05, R07, R08]
+    track: render
+    owns: ["src/lodestone_host.rs", "src/lodestone_window.rs", "src/lodestone_png.rs", "tests/lodestone.rs"]
+    summary: "The X11 window and headless PNG renderer share an opt-in Lodestone document host with Stele navigation, resources and Protolith presentation, measured before default selection."
