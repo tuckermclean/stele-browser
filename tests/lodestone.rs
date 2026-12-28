@@ -1,0 +1,156 @@
+//! R11 exercises Stele's real entry point and, when enabled, its document host.
+use std::fs;
+use std::process::Command;
+
+#[test]
+fn local_viewport_obeys_engine_selection_and_reports_paint_on_stderr() {
+    let dir = std::env::temp_dir().join(format!("stele-r11-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("page.html");
+    let output = dir.join("page.png");
+    fs::write(&source, "<!doctype html><style>body{margin:0}main{background:#123456;width:120px;height:96px}</style><main></main>").unwrap();
+    let render = || {
+        Command::new(env!("CARGO_BIN_EXE_stele"))
+            .env("STELE_LODESTONE", "1")
+            .args([
+                "--headless",
+                "--stats",
+                "--dump-png",
+                "--viewport-height",
+                "240",
+            ])
+            .arg(&source)
+            .arg(&output)
+            .output()
+            .unwrap()
+    };
+    let result = render();
+    let report = String::from_utf8_lossy(&result.stderr);
+    assert!(result.stdout.is_empty());
+    if cfg!(feature = "lodestone") {
+        assert!(result.status.success(), "{report}");
+        let line = report
+            .lines()
+            .find(|s| s.starts_with("lodestone page=1 "))
+            .expect("missing per-page Lodestone counters");
+        let micros = |name: &str| {
+            line.split_whitespace()
+                .find_map(|field| field.strip_prefix(name))
+                .unwrap()
+                .parse::<u64>()
+                .unwrap()
+        };
+        assert!(micros("preview_us=") <= micros("paint_us="));
+        let mut decoder = png::Decoder::new(fs::File::open(&output).unwrap())
+            .read_info()
+            .unwrap();
+        let mut bytes = vec![0; decoder.output_buffer_size()];
+        let info = decoder.next_frame(&mut bytes).unwrap();
+        assert_eq!((info.width, info.height), (800, 240));
+        assert_eq!(info.color_type, png::ColorType::Rgba);
+        let pixel = |x: usize, y: usize| &bytes[(y * 800 + x) * 4..][..4];
+        assert_eq!(pixel(50, 50), &[0x12, 0x34, 0x56, 255]);
+        assert_ne!(pixel(150, 50), pixel(50, 50));
+        fs::remove_file(&output).unwrap();
+    } else {
+        assert!(
+            !result.status.success() && report.contains("--features lodestone"),
+            "requesting the missing engine silently selected another renderer: {report}"
+        );
+        assert!(!output.exists());
+    }
+    fs::remove_file(&source).unwrap();
+    assert!(!render().status.success(), "missing document must fail");
+    assert!(!output.exists());
+    fs::remove_dir(dir).unwrap();
+}
+
+#[cfg(feature = "lodestone")]
+mod host {
+    use lodestone::Submission;
+    use stele::fetch::Method;
+    use stele::lodestone_host::{follow, open, submit};
+
+    #[test]
+    fn links_and_forms_are_stele_requests() {
+        let base = "https://example.org/dir/index.html";
+        assert_eq!(
+            follow(base, "next").unwrap().url.as_str(),
+            "https://example.org/dir/next"
+        );
+        assert!(follow(base, "file:///etc/passwd").is_err());
+        assert!(follow(base, "javascript:alert(0)").is_err());
+        let form = |post| Submission {
+            post,
+            action: "find?old=1".into(),
+            encoded: b"q=word+pair".to_vec(),
+        };
+        let get = submit(base, form(false)).unwrap();
+        assert_eq!(get.method, Method::Get);
+        assert_eq!(get.url.as_str(), "https://example.org/dir/find?q=word+pair");
+        assert!(get.body.is_empty());
+        let post = submit(base, form(true)).unwrap();
+        assert_eq!(post.method, Method::Post);
+        assert_eq!(post.url.as_str(), "https://example.org/dir/find?old=1");
+        assert_eq!(post.body, b"q=word+pair");
+        assert!(post
+            .headers
+            .iter()
+            .any(|(k, v)| k.eq_ignore_ascii_case("content-type")
+                && v == "application/x-www-form-urlencoded"));
+        assert!(submit("file:///tmp/test.html", form(true)).is_err());
+    }
+
+    #[test]
+    fn redirects_set_the_asset_base_and_missing_images_are_recoverable() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        use std::thread;
+        use std::time::{Duration, Instant};
+
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", server.local_addr().unwrap());
+        server.set_nonblocking(true).unwrap();
+        let requests = thread::spawn(move || {
+            let mut paths = Vec::new();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while paths.len() < 4 && Instant::now() < deadline {
+                let (mut peer, _) = match server.accept() {
+                    Ok(pair) => pair,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                        continue;
+                    }
+                    Err(e) => panic!("fixture server: {e}"),
+                };
+                peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                let mut input = BufReader::new(&peer);
+                let mut request = String::new();
+                input.read_line(&mut request).unwrap();
+                let path = request.split_whitespace().nth(1).unwrap().to_string();
+                for line in input.lines() {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                let (status, headers, body) = match path.as_str() {
+                    "/start" => ("302 Found", "Location: /dir/page.html", ""),
+                    "/dir/page.html" => ("200 OK", "Content-Type: text/html", "<!doctype html><link rel=stylesheet href='theme.css'><body><main></main><img src=absent.png>"),
+                    "/dir/theme.css" => ("200 OK", "Content-Type: text/css", "body{margin:0}main{background:#123456;width:120px;height:96px}"),
+                    _ => ("404 Not Found", "Content-Type: text/plain", "gone"),
+                };
+                paths.push(path);
+                write!(peer, "HTTP/1.1 {status}\r\n{headers}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+            paths
+        });
+        let mut page = open(&format!("{origin}/start"), 320, 240).unwrap();
+        assert_eq!(page.document().base(), format!("{origin}/dir/page.html"));
+        page.finish_loading().unwrap();
+        assert_eq!(page.draw().unwrap().get(50, 50), Some(0x123456));
+        let paths = requests.join().unwrap();
+        assert_eq!(&paths[..2], &["/start", "/dir/page.html"]);
+        assert!(paths.contains(&"/dir/theme.css".to_string()), "{paths:?}");
+        assert!(paths.contains(&"/dir/absent.png".to_string()), "{paths:?}");
+    }
+}
