@@ -12,6 +12,18 @@
 //! There is, and by construction will be, no engine anywhere in this
 //! program that runs code shipped by the wire (charter C3).
 
+#[cfg(feature = "lodestone")]
+mod lodestone_window;
+#[cfg(feature = "lodestone")]
+mod lodestone_png;
+#[cfg(feature = "lodestone")]
+use lodestone_png::write_lodestone_png;
+
+#[cfg(feature = "lodestone")]
+fn use_lodestone() -> bool {
+    std::env::var("STELE_LODESTONE").as_deref() == Ok("1")
+}
+
 use std::collections::HashMap;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -1818,6 +1830,15 @@ fn run_x11(source: &str) -> bool {
         }
     };
 
+    #[cfg(feature = "lodestone")]
+    if use_lodestone() {
+        if let Err(e) = lodestone_window::run(conn, window, history) {
+            eprintln!("stele: --x11: {e}");
+            std::process::exit(1);
+        }
+        return true;
+    }
+
     // Chrome state (packet/browser-chrome T3): `history` above already owns
     // the current URL (the address bar's content); these three are the rest
     // of what `chrome::ChromeState` needs each redraw. `throbber_frame`
@@ -2814,6 +2835,12 @@ fn main() {
         return;
     }
 
+    #[cfg(not(feature = "lodestone"))]
+    if std::env::var("STELE_LODESTONE").as_deref() == Ok("1") {
+        eprintln!("stele: rebuild with --features lodestone to select Lodestone");
+        std::process::exit(1);
+    }
+
     let args = parse_args(&argv);
     if let Some(source) = args.x11 {
         // Explicit `--x11` is a direct request for the GUI shell -- a
@@ -2839,6 +2866,21 @@ fn main() {
             return;
         }
         if let Some((source, out_path)) = args.dump_png {
+            #[cfg(feature = "lodestone")]
+            if use_lodestone() {
+                if let Err(e) = write_lodestone_png(
+                    &source,
+                    &out_path,
+                    args.chrome,
+                    args.viewport_height,
+                    args.scroll_to_id.as_deref(),
+                    args.stats,
+                ) {
+                    eprintln!("stele: --dump-png failed: {e}");
+                    std::process::exit(1);
+                }
+                return;
+            }
             if args.stats {
                 print_stats(&source, DEFAULT_PNG_WIDTH as f32);
             }

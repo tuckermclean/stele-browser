@@ -156,6 +156,9 @@ jobs:
           set -euxo pipefail
           cargo test --workspace --locked
 
+      - name: Lodestone host contracts
+        run: cargo test --locked --jobs 2 --features lodestone --test lodestone -- --test-threads=2
+
       # B07-AC-6 (charter C8): the i486 build below reads ONLY the vendored,
       # checksum-verified tree (ci/vendor.sh -> vendor/ + vendor/cargo-config.toml)
       # and is made by cargo-auditable, so it carries the .dep-v0 section.
@@ -225,6 +228,22 @@ jobs:
           BIN=target/i486-monolith-linux-musl/release/stele
           ls -l "$BIN"
           file "$BIN" || true
+          # Price the migration separately. Preserve the exact attested
+          # release file for acceptance and the ordinary release artifact.
+          export CC_i486_monolith_linux_musl="${CROSS_COMPILE}gcc"
+          export AR_i486_monolith_linux_musl="${CROSS_COMPILE}ar"
+          cargo build --release --features lodestone --target-dir target/lodestone --offline --locked \
+            --config vendor/cargo-config.toml \
+            --target targets/i486-monolith-linux-musl.json \
+            -Zbuild-std=std,panic_abort \
+            -Zjson-target-spec
+          PROBE=target/lodestone/${BIN#target/}
+          file "$PROBE" | grep -F "statically linked"
+          size=$(stat -c %s "$PROBE")
+          echo "Lodestone i486 bytes=$size delta=$((size - $(stat -c %s "$BIN"))) headroom=$((1474560 - size))"
+          if (( size > 1474560 )); then
+            echo "::warning::Lodestone exceeds the floppy budget. Keep the feature opt-in."
+          fi
 
       - name: Report the embedded dependency list size (.dep-v0)
         run: |
@@ -249,6 +268,13 @@ jobs:
         with:
           name: stele-i486
           path: target/i486-monolith-linux-musl/release/stele
+          if-no-files-found: error
+
+      - name: Upload Lodestone comparison binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: stele-i486-lodestone
+          path: target/lodestone/i486-monolith-linux-musl/release/stele
           if-no-files-found: error
 
   accept:
@@ -276,6 +302,21 @@ jobs:
         run: |
           chmod +x target/i486-monolith-linux-musl/release/stele accept.sh
           ./accept.sh
+
+      - name: Download Lodestone comparison binary
+        uses: actions/download-artifact@v4
+        with:
+          name: stele-i486-lodestone
+          path: target/lodestone/
+      - name: Exercise the static Lodestone path on a 486
+        run: |
+          set -euo pipefail
+          chmod +x target/lodestone/stele
+          STELE_LODESTONE=1 qemu-i386 -cpu 486 target/lodestone/stele \
+            --headless --stats --dump-png fixtures/basic.html /tmp/basic-lodestone.png \
+            2> /tmp/lodestone-stats.log || { cat /tmp/lodestone-stats.log >&2; exit 1; }
+          grep '^lodestone page=1 preview_us=' /tmp/lodestone-stats.log
+          test -s /tmp/basic-lodestone.png
 
   # x11-smoke (packet x11-responsiveness, Task 8): a NON-GATING live smoke
   # test of `stele --x11` under a real (virtual) X server. It never gates
