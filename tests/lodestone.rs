@@ -1,9 +1,9 @@
-//! R11 exercises Stele's real entry point and, when enabled, its document host.
+//! R11 exercises the real Stele executable with the single default Lodestone host.
 use std::fs;
 use std::process::Command;
 
 #[test]
-fn local_viewport_obeys_engine_selection_and_reports_paint_on_stderr() {
+fn default_viewport_uses_lodestone_and_reports_paint_on_stderr() {
     let dir = std::env::temp_dir().join(format!("stele-r11-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let source = dir.join("page.html");
@@ -11,7 +11,7 @@ fn local_viewport_obeys_engine_selection_and_reports_paint_on_stderr() {
     fs::write(&source, "<!doctype html><style>body{margin:0}main{background:#123456;width:120px;height:96px}</style><main></main>").unwrap();
     let render = || {
         Command::new(env!("CARGO_BIN_EXE_stele"))
-            .env("STELE_LODESTONE", "1")
+            .env_remove("STELE_LODESTONE")
             .args([
                 "--headless",
                 "--stats",
@@ -27,45 +27,36 @@ fn local_viewport_obeys_engine_selection_and_reports_paint_on_stderr() {
     let result = render();
     let report = String::from_utf8_lossy(&result.stderr);
     assert!(result.stdout.is_empty());
-    if cfg!(feature = "lodestone") {
-        assert!(result.status.success(), "{report}");
-        let line = report
-            .lines()
-            .find(|s| s.starts_with("lodestone page=1 "))
-            .expect("missing per-page Lodestone counters");
-        let micros = |name: &str| {
-            line.split_whitespace()
-                .find_map(|field| field.strip_prefix(name))
-                .unwrap()
-                .parse::<u64>()
-                .unwrap()
-        };
-        assert!(micros("preview_us=") <= micros("paint_us="));
-        let mut decoder = png::Decoder::new(fs::File::open(&output).unwrap())
-            .read_info()
-            .unwrap();
-        let mut bytes = vec![0; decoder.output_buffer_size()];
-        let info = decoder.next_frame(&mut bytes).unwrap();
-        assert_eq!((info.width, info.height), (800, 240));
-        assert_eq!(info.color_type, png::ColorType::Rgba);
-        let pixel = |x: usize, y: usize| &bytes[(y * 800 + x) * 4..][..4];
-        assert_eq!(pixel(50, 50), &[0x12, 0x34, 0x56, 255]);
-        assert_ne!(pixel(150, 50), pixel(50, 50));
-        fs::remove_file(&output).unwrap();
-    } else {
-        assert!(
-            !result.status.success() && report.contains("--features lodestone"),
-            "requesting the missing engine silently selected another renderer: {report}"
-        );
-        assert!(!output.exists());
-    }
+    assert!(result.status.success(), "{report}");
+    let line = report
+        .lines()
+        .find(|s| s.starts_with("lodestone page=1 "))
+        .expect("missing per-page Lodestone counters");
+    let micros = |name: &str| {
+        line.split_whitespace()
+            .find_map(|field| field.strip_prefix(name))
+            .unwrap()
+            .parse::<u64>()
+            .unwrap()
+    };
+    assert!(micros("preview_us=") <= micros("paint_us="));
+    let mut decoder = png::Decoder::new(fs::File::open(&output).unwrap())
+        .read_info()
+        .unwrap();
+    let mut bytes = vec![0; decoder.output_buffer_size()];
+    let info = decoder.next_frame(&mut bytes).unwrap();
+    assert_eq!((info.width, info.height), (800, 240));
+    assert_eq!(info.color_type, png::ColorType::Rgba);
+    let pixel = |x: usize, y: usize| &bytes[(y * 800 + x) * 4..][..4];
+    assert_eq!(pixel(50, 50), &[0x12, 0x34, 0x56, 255]);
+    assert_ne!(pixel(150, 50), pixel(50, 50));
+    fs::remove_file(&output).unwrap();
     fs::remove_file(&source).unwrap();
     assert!(!render().status.success(), "missing document must fail");
     assert!(!output.exists());
     fs::remove_dir(dir).unwrap();
 }
 
-#[cfg(feature = "lodestone")]
 mod host {
     use lodestone::Submission;
     use stele::fetch::Method;
