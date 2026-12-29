@@ -25,8 +25,8 @@ Checks on the prebuilt i486 binary `target/i486-monolith-linux-musl/release/stel
 - **A1**: `file -b` must say `ELF 32-bit`, `Intel 80386` and `statically linked`.
 - **A4**: under `qemu-i386 -cpu 486` (or `qemu-i386-static`), the binary's output must equal
   `goldens/m0-hello.txt`.
-- **A2**: the size in bytes, as a percentage of the 1,474,560-byte floppy, with the headroom. A `WARN` line
-  `A2 WARN: ...` over the floppy (still a pass), a `FAIL` over 2,000,000 bytes.
+- **A2**: print executable and gzip sizes, percentage of floppy and headroom. Verify that
+  the shipped archive decompresses to the ELF and fail over 1,474,560 gzip bytes.
 - **A5z** (instructions): with a QEMU TCG instruction-count plugin, the retired instructions of
   `--headless --dump-text fixtures/kitchen-sink.html` must be at most `SPEED_INSN_BUDGET` (50,000,000).
   Without a plugin it is pending.
@@ -72,7 +72,7 @@ none: imported
 
 - **B02-AC-1** — A1 passes only when `file` reports a 32-bit, `Intel 80386`, statically linked ELF. *Verify:* superseded by B04-AC-1.
 - **B02-AC-2** — A4 runs the i486 binary under `qemu-i386 -cpu 486` and compares its output with `goldens/m0-hello.txt`. *Verify:* unpinned (CI's `accept` job).
-- **B02-AC-3** — A2 prints the size, percent of floppy and headroom, warns over 1,474,560 bytes and fails over 2,000,000. *Verify:* unpinned (CI's `accept` job).
+- **B02-AC-3** — A2 prints raw and gzip bytes, percent of floppy and headroom, verifies the gzip round trip and fails over 1,474,560 compressed bytes. *Verify:* unpinned (CI's `accept` job).
 - **B02-AC-4** — A5z counts retired instructions under a QEMU plugin when there is one (budget 50,000,000) and is pending without one. The host wall-clock fallback in the cargo block fails above 150 ms. *Verify:* unpinned.
 - **B02-AC-5** — A6a fails when TLS or crypto implementation symbols appear in the i486 binary. *Verify:* unpinned.
 - **B02-AC-6** — With cargo present, the host block rebuilds `target/release/stele` and byte-compares each listed dump with its golden (A5u only under `--tty-only`). A difference, a crash or a missing PNG golden prints a `FAIL A<n>...` line and makes the exit status 1. *Verify:* unpinned (the script is the harness; nothing tests it).

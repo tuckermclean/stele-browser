@@ -19,9 +19,8 @@ Every node keeps these. They are AGENTS.md's non-negotiables, with the charter's
 
 1. **No JavaScript, by construction.** The document AST (`src/dom/`) is a closed sum type with no
    variant for executable anything (charter C3). No node adds one.
-2. **The 1.44 MB floppy (1,474,560 bytes) is the real ceiling**, tighter than A2's 2,000,000-byte
-   hard fail. Every dependency, feature and decoder is priced against it. Every node PR reports the
-   `stele-i486` size and its delta, measured from CI's A2 line, never guessed.
+2. **The distribution must fit a 1.44 MB floppy (1,474,560 bytes).** A2 checks gzip -9n of the
+   stripped i486 executable. Record both sizes and the headroom. Extract once before use.
 3. **CI compiles the i486 build.** The cross build (`-Zbuild-std` in the pinned `monolith-builder`
    image) and the `accept` job run in CI, not in a session.
 4. **Golden discipline.** Goldens are byte-compared. A changed render is measured and pixel-verified
@@ -40,7 +39,7 @@ Every node keeps these. They are AGENTS.md's non-negotiables, with the charter's
 
 **Done** (everything on the default branch). REPORT.md's status: M0–M5, the hardening core, the X11
 backend, Acid2 "composes" (not byte-exact). Since REPORT.md was written: the A5z speed gate, the A2
-floppy warning (A2 warns over the floppy and fails over 2,000,000 bytes), client-side image maps
+gzip floppy check, client-side image maps
 (charter K2) and the bootstrap of the A6 audit tools from `ci/`. REPORT.md is a dated release summary
 and is behind on these (it also calls the A6 ceremony A7).
 
@@ -57,8 +56,8 @@ and is behind on these (it also calls the A6 ceremony A7).
 5. **H08, animated GIFs in the X11 window** (issue #119), written once on protolith's X11 and on H06's cache.
 6. **B06, the builder pin** and the audit-tool image layer (issue #120), then **B07, the A6 attestation
    ceremony** (issue #118), so protolith enters C8 once.
-7. **R11, the Lodestone host** (issue #161). Compare the same local and HTTP pages in the X11 window
-   and headless PNG path. Keep the migration opt-in pending the charter, fixture, memory and size review.
+7. **R11, the Lodestone host** (issue #161). Lodestone renders documents for X11, PNG,
+   framebuffer and terminal output. Stele retains navigation, transport and controls.
 
 Each of these becomes a node once an issue asks for it: **cookie-jar file persistence** (charter C6: the jar
 exists and is wired into HTTP; it is not saved across invocations); **rendering fidelity nits** (`&nbsp;` as a
