@@ -1,0 +1,159 @@
+--- a/core/engine.c
++++ b/core/engine.c
+@@ -138,9 +138,19 @@
+ }
+ #include "images.inc"
+
++static int stele_backgrounds = 1;
++
++void stele_preferences(int backgrounds, int dark)
++{
++    stele_backgrounds = backgrounds;
++    ns_css_set_color_scheme(dark ? NS_CSS_COLOR_SCHEME_DARK : NS_CSS_COLOR_SCHEME_LIGHT);
++}
++
+ ns_image *
+ m27_background_image(ns_image_cache *cache, const char *key)
+ {
++    if (!stele_backgrounds)
++        return NULL;
+     if (cache->defer_backgrounds)
+         return m25_image_placeholder(cache, key);
+     return image_cache_fetch_now(cache, key);
+@@ -358,8 +368,8 @@
+     }
+     m13_resource marker = {0};
+     d->cache.fetch(d->cache.ctx, 5, base, &marker);
+-    fprintf(stderr,"M14 CSS sheets=%u attempts=%u\n",sheets->len,walk.attempts);
+-    fprintf(stderr,"M20 CSS rules=%u retained=%u reused=%u pruning=%d\n",walk.rules_in,walk.rules_retained,walk.reused,safe);
++    if(d->profile)fprintf(stderr,"M14 CSS sheets=%u attempts=%u\n",sheets->len,walk.attempts);
++    if(d->profile)fprintf(stderr,"M20 CSS rules=%u retained=%u reused=%u pruning=%d\n",walk.rules_in,walk.rules_retained,walk.reused,safe);
+     if(walk.classes)g_hash_table_destroy(walk.classes);
+     if(walk.ids)g_hash_table_destroy(walk.ids);
+     for(unsigned i=0;i<walk.cached_count;i++){g_free(walk.cached[i].url);g_free(walk.cached[i].layer);}
+@@ -560,7 +570,7 @@
+     ns_css_set_container_map(NULL);
+     if(last)g_hash_table_destroy(last);
+     if(d->profile)fprintf(stderr,"M27 PROFILE cascade_us=%llu layout_us=%llu\n",(unsigned long long)cascade_time,(unsigned long long)layout_time);
+-    fprintf(stderr,"M22 CASCADE_LAYOUT passes=%u converged=%d\n",passes,converged);
++    if(d->profile)fprintf(stderr,"M22 CASCADE_LAYOUT passes=%u converged=%d\n",passes,converged);
+ }
+ /* Opt-in geometry trace. One entry per principal element box, including
+  * inline atomics. Stable element-only sibling paths match a DOM snapshot. */
+@@ -822,8 +832,8 @@
+ {
+     d->risk_count = d->local_effects = d->global_effects = 0;
+     d->scroll_reuse=scan_box(d,d->root,0,NULL,0,0);
+-    fprintf(stderr,"M15 plan reuse=%d spans=%u local=%u global=%u\n",d->scroll_reuse,d->risk_count,d->local_effects,d->global_effects);
+-    for(unsigned i=0;i<d->risk_count&&i<32;i++)fprintf(stderr,"M15 span %d %d\n",d->risks[i].top,d->risks[i].bottom);
++    if(d->profile)fprintf(stderr,"M15 plan reuse=%d spans=%u local=%u global=%u\n",d->scroll_reuse,d->risk_count,d->local_effects,d->global_effects);
++    if(d->profile)for(unsigned i=0;i<d->risk_count&&i<32;i++)fprintf(stderr,"M15 span %d %d\n",d->risks[i].top,d->risks[i].bottom);
+     extern double m32_layout_right(const ns_box *, double, gboolean *);
+     d->nested_scroll = FALSE;
+     double right = m32_layout_right(d->root, d->layout_width, &d->nested_scroll);
+@@ -2415,3 +2425,5 @@
+     ns_element_set_attr(node,"data-nd-checked","1");
+     m32_edit(d,NULL,NULL,0);
+ }
++
++#include "stele_text.inc"
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -2,6 +2,7 @@
+ #![doc = include_str!("../docs/stele.md")]
+ //! A single, non-reentrant static Web document. The host owns navigation.
+ //! All viewport coordinates are device pixels relative to the content origin.
++pub mod projection;
+ mod budget;
+ pub use budget::Memory;
+ mod ffi;
+@@ -195,6 +196,7 @@
+         };
+         // C copies the source and base during open. Only the boxed fetch context escapes.
+         let raw = unsafe {
++            projection::apply_preferences(resources.loader.background_images());
+             ffi::m32_open(
+                 html.as_ptr(),
+                 html.len(),
+@@ -266,6 +268,9 @@
+         if view == self.view {
+             return Ok(());
+         }
++        // m32_resize discards the previous cascade and starts a fresh
++        // collection. Replaying the same sheets must not exhaust the budget.
++        self.resources.begin_cascade();
+         if unsafe {
+             ffi::m32_resize(
+                 self.raw,
+--- a/src/resources.rs
++++ b/src/resources.rs
+@@ -30,6 +30,10 @@
+ }
+
+ pub trait Loader {
++    fn background_images(&self) -> bool {
++        true
++    }
++
+     fn load(&mut self, kind: Kind, url: &str) -> Option<Asset>;
+ }
+ impl<F: FnMut(Kind, &str) -> Option<Asset>> Loader for F {
+@@ -151,6 +155,10 @@
+             css_bytes: 0,
+         }
+     }
++    pub(crate) fn begin_cascade(&mut self) {
++        self.css_bytes = 0;
++    }
++
+     pub fn get(&mut self, kind: Kind, href: &str) -> Option<Resource> {
+         let url = self.base.resolve(href);
+         let a = if url.scheme() == "data" {
+--- a/src/ui.rs
++++ b/src/ui.rs
+@@ -327,6 +327,11 @@
+             zoom: self.document.viewport().zoom,
+         };
+         vp.validate()?;
++        // Progressive image updates repaint only damaged rectangles.
++        // Keep the rest of the last composed frame at the same size.
++        if (width, height) == (self.canvas.width(), self.canvas.height()) {
++            return self.fit();
++        }
+         self.canvas = Canvas::new(width, height);
+         self.previous.clear();
+         self.updates.clear();
+@@ -334,12 +339,15 @@
+     }
+     fn fit(&mut self) -> Result<()> {
+         let (w, h) = (self.canvas.width(), self.canvas.height());
+-        let zoom = self.document.viewport().zoom;
+-        let mut size = Viewport {
+-            width: w,
+-            height: h,
+-            zoom,
+-        };
++        // Start from the last settled viewport on image updates. Changing
++        // a scrollbar only needs a new cascade if its presence changes.
++        let mut size = self.document.viewport();
++        if size.width > w || size.height > h ||
++            w - size.width > BAR || h - size.height > BAR {
++            size.width = w;
++            size.height = h;
++        }
++        let zoom = size.zoom;
+         for _ in 0..3 {
+             self.document.resize(size)?;
+             let (x, y) = self.document.scroll_limit();
+@@ -450,6 +458,11 @@
+     pub fn canvas(&self) -> &Canvas {
+         &self.canvas
+     }
++    /// Shell accelerators must yield to the current page control.
++    pub fn control_focused(&self) -> bool {
++        self.focus.is_some()
++    }
++
+     /// Control bounds in viewport coordinates, useful for accessibility and tests.
+     pub fn control_rects(&self) -> impl Iterator<Item = Rect> + '_ {
+         self.controls

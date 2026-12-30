@@ -1,6 +1,9 @@
-//! Render the same content viewport as the interactive window, including controls.
-use super::{CHROME_WINDOW_HEIGHT, DEFAULT_PNG_WIDTH};
+//! Copy Lodestone's composed pixels (including controls) into Stele's PNG and
+//! framebuffer surfaces. The document stays live while we scroll through it.
+use super::{CHROME_WINDOW_HEIGHT, DEFAULT_PNG_WIDTH, MAX_PNG_HEIGHT};
+use lodestone::{View, Viewport};
 use std::time::Instant;
+use stele::lodestone_host::open_opts;
 use stele::{
     backend::{chrome, raster},
     surface::{Color, MemSurface, Surface},
@@ -13,31 +16,100 @@ pub(super) fn write_lodestone_png(
     viewport_height: Option<u32>,
     fragment: Option<&str>,
     stats: bool,
+    no_bg_images: bool,
 ) -> Result<(), String> {
+    let surface = render(
+        source,
+        open_opts,
+        DEFAULT_PNG_WIDTH,
+        chrome,
+        viewport_height,
+        fragment,
+        stats,
+        no_bg_images,
+    )?;
+    std::fs::write(path, raster::encode_png(&surface)).map_err(|e| e.to_string())
+}
+
+pub(super) fn render_fb_surface_opts(
+    source: &str,
+    width: u32,
+    no_bg_images: bool,
+) -> Result<MemSurface, String> {
+    render(
+        source,
+        stele::lodestone_host::open_framebuffer,
+        width,
+        false,
+        None,
+        None,
+        false,
+        no_bg_images,
+    )
+}
+
+fn render(
+    source: &str,
+    open: fn(&str, u32, u32, bool) -> Result<View<'static>, String>,
+    width: u32,
+    chrome: bool,
+    viewport_height: Option<u32>,
+    fragment: Option<&str>,
+    stats: bool,
+    no_bg_images: bool,
+) -> Result<MemSurface, String> {
     let started = Instant::now();
-    let width = DEFAULT_PNG_WIDTH;
-    let height = viewport_height.unwrap_or(CHROME_WINDOW_HEIGHT);
-    let layout = chrome::layout(width, height);
+    let fixed = if chrome {
+        Some(CHROME_WINDOW_HEIGHT)
+    } else {
+        viewport_height
+    };
+    let window_height = fixed
+        .unwrap_or(CHROME_WINDOW_HEIGHT)
+        .clamp(1, MAX_PNG_HEIGHT);
+    if !(1..=32767).contains(&width) {
+        return Err("invalid output width".into());
+    }
+    let layout = chrome::layout(width, window_height);
     let (page_height, top) = if chrome {
         (layout.viewport.h, layout.viewport.y)
     } else {
-        (height, 0)
+        (window_height, 0)
     };
-    let mut view = stele::lodestone_host::open(source, width, page_height)?;
+    // Lodestone limits a *single* viewport to 4096 rows and 3840×2160 pixels.
+    // Keep the backing store small on the 486 even for full-page captures.
+    let band = page_height
+        .min(CHROME_WINDOW_HEIGHT)
+        .min(3840 * 2160 / width);
+    let _guard = stele::lodestone_host::render_guard();
+    let mut view = open(source, width, band, no_bg_images)?;
+    // A capture has no scrollbar gutter. Restore the full content width
+    // after View fitted its interactive bars; controls still composite.
+    view.document_mut()
+        .resize(Viewport::new(width, band))
+        .map_err(|e| e.to_string())?;
     view.draw().map_err(|e| e.to_string())?;
     let preview = started.elapsed();
-    view.finish_loading().map_err(|e| e.to_string())?;
-    if let Some(id) = fragment {
-        view.document_mut().fragment(id);
-    }
-    let canvas = view.draw().map_err(|e| e.to_string())?;
-    let mut surface = MemSurface::new(width, height, Color::WHITE);
-    for (y, row) in canvas.pixels().chunks_exact(width as usize).enumerate() {
-        for (x, pixel) in row.iter().enumerate() {
-            let [_, r, g, b] = pixel.to_be_bytes();
-            surface.put_pixel(x as i32, top + y as i32, Color::rgba(r, g, b, 255));
+    view.document_mut().render().map_err(|e| e.to_string())?;
+    if viewport_height.is_some() {
+        if let Some(id) = fragment {
+            view.document_mut().fragment(id);
         }
     }
+    let height = fixed.map_or_else(
+        || (view.document().extent().1.max(1) as u32).min(MAX_PNG_HEIGHT),
+        |_| window_height,
+    );
+    // A framebuffer width comes from sysfs and can far exceed an ordinary
+    // monitor. Retain the same peak output size as the largest PNG.
+    let height = height.min(DEFAULT_PNG_WIDTH * MAX_PNG_HEIGHT / width);
+    let mut surface = MemSurface::new(width, height, Color::WHITE);
+    paint_bands(
+        &mut view,
+        &mut surface,
+        top,
+        if chrome { page_height } else { height },
+    )?;
     if chrome {
         chrome::draw(
             &mut surface,
@@ -62,5 +134,71 @@ pub(super) fn write_lodestone_png(
             paint.as_micros()
         );
     }
-    std::fs::write(path, raster::encode_png(&surface)).map_err(|e| e.to_string())
+    Ok(surface)
+}
+
+/// The final scroll position is clamped to the document's bottom. In that
+/// band skip the rows that overlap the previous one rather than duplicating
+/// the bottom of the document.
+fn paint_bands(
+    view: &mut View<'_>,
+    surface: &mut MemSurface,
+    top: i32,
+    rows: u32,
+) -> Result<(), String> {
+    let width = surface.size().0 as usize;
+    let (x, start) = view.document().offset();
+    let mut copied = 0;
+    while copied < rows {
+        let target = start.saturating_add(copied as i32);
+        view.document_mut().scroll_to(x, target);
+        let skip = (target - view.document().offset().1) as usize;
+        let canvas = view.draw().map_err(|e| e.to_string())?;
+        let before = copied;
+        for row in canvas
+            .pixels()
+            .chunks_exact(width)
+            .skip(skip)
+            .take((rows - copied) as usize)
+        {
+            for (x, pixel) in row.iter().enumerate() {
+                surface.put_pixel(x as i32, top + copied as i32, rgb(*pixel));
+            }
+            copied += 1;
+        }
+        if before == copied {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Audit the resolved colors emitted by the same layout as the capture.
+/// A transparent run over an image has no single background to compare.
+pub(super) fn audit_contrast(source: &str) -> Result<Vec<String>, String> {
+    use stele::style::contrast::{contrast_ratio, CONTRAST_MIN};
+    let _guard = stele::lodestone_host::render_guard();
+    let mut view = open_opts(source, DEFAULT_PNG_WIDTH, CHROME_WINDOW_HEIGHT, false)?;
+    view.document_mut().render().map_err(|e| e.to_string())?;
+    let mut failures = Vec::new();
+    for run in stele::lodestone_host::text_runs(&view)? {
+        let Some(bg) = run.background else { continue };
+        if run.text.trim().is_empty() {
+            continue;
+        }
+        let ratio = contrast_ratio(rgb(run.foreground), rgb(bg));
+        if ratio < CONTRAST_MIN {
+            let snippet: String = run.text.chars().take(60).collect();
+            failures.push(format!(
+                "contrast violation: {ratio:.2}:1 (< {CONTRAST_MIN:.1}:1) at ({},{}) text={snippet:?}",
+                run.x, run.y,
+            ));
+        }
+    }
+    Ok(failures)
+}
+
+fn rgb(pixel: u32) -> Color {
+    let [_, r, g, b] = pixel.to_be_bytes();
+    Color::rgb(r, g, b)
 }

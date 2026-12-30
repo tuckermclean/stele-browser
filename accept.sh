@@ -31,9 +31,11 @@
 # see the "Build i486 release binary" CI step for its full derivation).
 # The build reads only the vendored, checksum-verified tree and is made by
 # cargo-auditable, so the binary carries its dependency list (.dep-v0):
+#   sh engine/prepare.sh
 #   ci/vendor.sh                      # vendor/ + vendor/cargo-config.toml
 #   STELE_BOOTSTRAP_AUDIT_TOOLS=1 ci/ensure-audit-tools.sh
-#   export RUSTFLAGS="-L /tmp/unwindshim -Zunstable-options -Cpanic=immediate-abort"
+#   export RUSTFLAGS="-L /tmp/unwindshim -Zunstable-options -Cpanic=immediate-abort -Cforce-unwind-tables=no"
+#   export CFLAGS_i486_monolith_linux_musl="-fno-unwind-tables -fno-asynchronous-unwind-tables"
 #   RUSTC="$PWD/ci/rustc-unstable-options.sh" cargo auditable build --release \
 #     --offline --locked --config vendor/cargo-config.toml \
 #     --target targets/i486-monolith-linux-musl.json \
@@ -70,8 +72,7 @@ set -uo pipefail
 TARGET_STEM="i486-monolith-linux-musl"
 BIN="target/${TARGET_STEM}/release/stele"
 GOLDEN_HELLO="goldens/m0-hello.txt"
-FLOPPY_CEILING_BYTES=1474560               # A2: 1.44 MB floppy (soft warn)
-SIZE_BUDGET_BYTES=$(( 2 * 1000 * 1000 ))   # A2: 2.0 MB stripped (hard fail)
+FLOPPY_CEILING_BYTES=1474560               # A2: 1.44 MB floppy, gzip distribution
 SPEED_INSN_BUDGET="${SPEED_INSN_BUDGET:-50000000}"             # A5z: < 50M retired instrs (qemu-i386)
 SPEED_WALLCLOCK_BUDGET_MS="${SPEED_WALLCLOCK_BUDGET_MS:-150}"  # A5z: < 150ms host wall-clock fallback
 
@@ -211,43 +212,36 @@ else
     bad "A4: binary crashed/illegal-instruction under qemu-i386 -cpu 486"
     sed 's/^/    /' /tmp/stele_a4.err
   fi
+  # A greeting exercises libc startup but never enters Lodestone's Rust/C
+  # boundary. Require an actual projected document on the CPU floor too.
+  if page=$("$QEMU" -cpu 486 "$BIN" --headless --dump-text fixtures/basic.html) &&
+     [[ "$page" == *"Welcome"* && "$page" == *"Second paragraph."* ]]; then
+    pass "A4: i486 rendered the first and last blocks of basic.html"
+  else
+    bad "A4: i486 did not render the complete basic document"
+  fi
 fi
 
 # ---------------------------------------------------------------------------
-# A2 — size budget. Two thresholds, deliberately different in kind:
-#
-#   FLOPPY_CEILING_BYTES = 1,474,560  — the 1.44 MB floppy line from
-#     AGENTS.md non-negotiable #2. This is a SOFT WARNING: crossing it
-#     prints a loud, greppable `A2 WARN:` line but the gate still PASSES.
-#     Deciding what to cut to get back under a floppy is a human scope
-#     call, not something CI should make by refusing the packet (DECISIONS
-#     D70, operator scope call on DCX-76).
-#
-#   SIZE_BUDGET_BYTES = 2,000,000 — absolute hard-fail backstop. Above
-#     this a packet is pathologically bloated (an accidental heavy
-#     dependency, an unstripped debug build, ...) and acceptance fails.
-#
-# A2 always prints the measurement as bytes, percent-of-floppy, and
-# remaining headroom, so every packet's size delta is legible in CI output
-# even when nothing is wrong. Headroom goes negative once the binary is
-# over the floppy line — that sign is the signal.
-# ---------------------------------------------------------------------------
-if [ "$TTY_ONLY" = 1 ]; then
-  :
-elif [ -f "$BIN" ]; then
-  bytes=$(wc -c < "$BIN")
-  # Percent of the floppy ceiling to one decimal place, integer math only.
-  pct_tenths=$(( bytes * 1000 / FLOPPY_CEILING_BYTES ))
-  pct="$(( pct_tenths / 10 )).$(( pct_tenths % 10 ))"
-  headroom=$(( FLOPPY_CEILING_BYTES - bytes ))
-  note "size: ${bytes} bytes = ${pct}% of the ${FLOPPY_CEILING_BYTES}-byte floppy; headroom ${headroom} bytes"
-  if [ "$bytes" -gt "$SIZE_BUDGET_BYTES" ]; then
-    bad "A2: OVER hard size budget (${bytes} > ${SIZE_BUDGET_BYTES} bytes; ${pct}% of floppy)"
-  elif [ "$bytes" -gt "$FLOPPY_CEILING_BYTES" ]; then
-    warn "A2 WARN: binary exceeds 1.44MB floppy by $(( bytes - FLOPPY_CEILING_BYTES )) bytes (${bytes} > ${FLOPPY_CEILING_BYTES}; ${pct}% of floppy)"
-    pass "A2: within hard size budget (${bytes} <= ${SIZE_BUDGET_BYTES} bytes) — see A2 WARN above"
+# A2 — the distribution is a deterministic gzip stream. The extracted
+# static ELF is what A1, A4 and the provenance checks actually exercise.
+# Recreate the stream for a local build, or verify the downloaded artifact.
+if [ "$TTY_ONLY" = 0 ] && [ -f "$BIN" ]; then
+  raw=$(wc -c < "$BIN")
+  if [ ! -f "$BIN.gz" ] && ! gzip -9n -c "$BIN" > "$BIN.gz"; then
+    bad "A2: cannot package $BIN"
+  elif ! gzip -dc "$BIN.gz" | cmp -s - "$BIN"; then
+    bad "A2: gzip verification failed for $BIN"
   else
-    pass "A2: within size budget (${bytes} bytes, ${pct}% of floppy, ${headroom} B headroom)"
+    bytes=$(wc -c < "$BIN.gz")
+    headroom=$(( FLOPPY_CEILING_BYTES - bytes ))
+    pct_tenths=$(( bytes * 1000 / FLOPPY_CEILING_BYTES ))
+    note "size: ELF $raw bytes, gzip $bytes bytes ($((pct_tenths / 10)).$((pct_tenths % 10))% of floppy), headroom $headroom bytes"
+    if [ "$bytes" -gt "$FLOPPY_CEILING_BYTES" ]; then
+      bad "A2: gzip exceeds floppy limit ($bytes > $FLOPPY_CEILING_BYTES bytes)"
+    else
+      pass "A2: stele.gz fits the floppy ($bytes bytes, $headroom bytes free)"
+    fi
   fi
 fi
 

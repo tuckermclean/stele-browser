@@ -1,0 +1,88 @@
+//! Read-only projection of the current engine layout for non-pixel hosts.
+//! The engine has exactly one live, thread-bound document. All callback data
+//! is copied while that document is borrowed, before any host code can run.
+use crate::View;
+use std::ffi::{c_char, c_void, CStr};
+
+pub struct TextRun {
+    pub x: i32,
+    pub y: i32,
+    pub text: String,
+    pub foreground: u32,
+    pub background: Option<u32>,
+    pub href: Option<String>,
+}
+
+type Emit =
+    unsafe extern "C" fn(*mut c_void, *const c_char, usize, i32, i32, u32, i32, *const c_char);
+type Rect = unsafe extern "C" fn(*mut c_void, usize, i32, i32, u32, u32);
+
+thread_local! {
+    static DARK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub fn prefer_dark(dark: bool) {
+    DARK.set(dark);
+}
+
+// Called after acquiring the engine lease, before the first cascade.
+pub(crate) unsafe fn apply_preferences(backgrounds: bool) {
+    unsafe { stele_preferences(backgrounds.into(), DARK.get().into()) };
+}
+
+unsafe extern "C" {
+    fn stele_preferences(backgrounds: i32, dark: i32);
+    fn stele_text_runs(visit: Emit, context: *mut c_void);
+    fn stele_controls(visit: Rect, context: *mut c_void);
+}
+
+pub fn text_runs(_view: &View<'_>) -> Result<Vec<TextRun>, String> {
+    unsafe extern "C" fn visit(
+        ctx: *mut c_void,
+        data: *const c_char,
+        len: usize,
+        x: i32,
+        y: i32,
+        foreground: u32,
+        bg: i32,
+        href: *const c_char,
+    ) {
+        // SAFETY: the walker passes a counted, non-null byte range from the
+        // text box and an optional NUL-terminated attribute from the DOM.
+        let bytes = unsafe { std::slice::from_raw_parts(data.cast(), len) };
+        let href = if href.is_null() {
+            None
+        } else {
+            Some(
+                unsafe { CStr::from_ptr(href) }
+                    .to_string_lossy()
+                    .into_owned(),
+            )
+        };
+        let output = unsafe { &mut *ctx.cast::<Vec<TextRun>>() };
+        output.push(TextRun {
+            x,
+            y,
+            text: String::from_utf8_lossy(bytes).into_owned(),
+            foreground,
+            background: u32::try_from(bg).ok(),
+            href,
+        });
+    }
+    let mut output = Vec::<TextRun>::new();
+    // SAFETY: the view holds the exclusive lease to the document. The C
+    // walker synchronously calls visit and never keeps the context.
+    unsafe { stele_text_runs(visit, (&mut output as *mut Vec<TextRun>).cast()) };
+    Ok(output)
+}
+
+pub type ControlBox = (usize, i32, i32, u32, u32);
+pub fn control_boxes(_view: &View<'_>) -> Vec<ControlBox> {
+    unsafe extern "C" fn visit(ctx: *mut c_void, index: usize, x: i32, y: i32, w: u32, h: u32) {
+        unsafe { &mut *ctx.cast::<Vec<ControlBox>>() }.push((index, x, y, w, h));
+    }
+    let mut output = Vec::<ControlBox>::new();
+    // SAFETY: same synchronous lease and owned-output contract as text_runs.
+    unsafe { stele_controls(visit, (&mut output as *mut Vec<ControlBox>).cast()) };
+    output
+}

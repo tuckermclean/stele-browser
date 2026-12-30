@@ -1,22 +1,69 @@
 //! Stele owns navigation and resource policy. Lodestone sees bytes and URLs.
 use crate::fetch::{self, http1::Http1Client, Fetch, Method, Request, Response, Url};
+pub use lodestone::projection::{control_boxes, text_runs, TextRun};
 use lodestone::{Asset, Directory, Document, Kind, Loader, Submission, View, Viewport};
 use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
 
+// Concurrent one-shot renders (e.g. independent framebuffer callers) share
+// Lodestone's process-wide document lease. Drop the view before the guard.
+pub fn render_guard() -> std::sync::MutexGuard<'static, ()> {
+    static RENDER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    RENDER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Cookie state belongs to this browser session, across document replacements.
 #[derive(Default, Clone)]
 pub struct Session {
+    no_bg_images: bool,
     http: Rc<RefCell<Http1Client>>,
 }
 
 pub fn open(source: &str, width: u32, height: u32) -> Result<View<'static>, String> {
-    Session::default().open(source, width, height)
+    open_opts(source, width, height, false)
+}
+
+pub fn open_opts(
+    source: &str,
+    width: u32,
+    height: u32,
+    no_bg_images: bool,
+) -> Result<View<'static>, String> {
+    Session {
+        no_bg_images,
+        ..Session::default()
+    }
+    .open(source, width, height)
+}
+
+pub fn open_framebuffer(
+    source: &str,
+    width: u32,
+    height: u32,
+    no_bg_images: bool,
+) -> Result<View<'static>, String> {
+    Session {
+        no_bg_images,
+        ..Session::default()
+    }
+    .open_file_or_url(source, width, height, true)
 }
 
 impl Session {
     pub fn open(&self, source: &str, width: u32, height: u32) -> Result<View<'static>, String> {
+        self.open_file_or_url(source, width, height, false)
+    }
+
+    fn open_file_or_url(
+        &self,
+        source: &str,
+        width: u32,
+        height: u32,
+        framebuffer: bool,
+    ) -> Result<View<'static>, String> {
         let url = Url::new(source);
         let url = if url.scheme().is_empty() {
             let path = std::path::absolute(source).map_err(|e| e.to_string())?;
@@ -24,7 +71,14 @@ impl Session {
         } else {
             url
         };
-        self.open_request(&Request::get(url), width, height)
+        let response = self.request(&Request::get(url))?;
+        if framebuffer {
+            let dom = crate::dom::parser::parse(&String::from_utf8_lossy(&response.body));
+            if crate::frames::find_frameset(&dom).is_some() {
+                return Err("frameset documents are not supported by --render-fb".into());
+            }
+        }
+        self.open_response(response, width, height, lodestone::PageFonts::default())
     }
 
     pub fn open_request(
@@ -118,6 +172,10 @@ struct Resources {
 }
 
 impl Loader for Resources {
+    fn background_images(&self) -> bool {
+        !self.session.no_bg_images
+    }
+
     fn load(&mut self, kind: Kind, url: &str) -> Option<Asset> {
         if let Some((_, _, hit)) = self
             .cache
@@ -126,19 +184,20 @@ impl Loader for Resources {
         {
             return hit.as_ref().map(copy_asset);
         }
-        if self.cache.len() >= 128 || url.len() > 4096 {
+        if url.len() > 4096 || (self.cache.len() >= 128 && kind != Kind::Stylesheet) {
             return None;
         }
         let result = self.fetch(kind, url);
         let cost = result.as_ref().map_or(0, |asset| {
             asset.bytes.len() + asset.final_url.len() + asset.mime.as_ref().map_or(0, String::len)
         });
-        let saved = if cost <= self.remaining {
-            self.remaining -= cost;
-            result.as_ref().map(copy_asset)
-        } else {
-            None
-        };
+        // A successful fetch must never turn into a negative cache hit on
+        // the next cascade. Re-fetch an oversized asset instead of losing CSS.
+        if cost > self.remaining || self.cache.len() >= 128 {
+            return result;
+        }
+        self.remaining -= cost;
+        let saved = result.as_ref().map(copy_asset);
         self.cache.push((kind, url.to_owned(), saved));
         result
     }
@@ -190,7 +249,13 @@ pub fn follow(base: &str, href: &str) -> Result<Request, String> {
         return Err("invalid navigation URL".into());
     }
     let current = Url::new(base);
-    let target = current.resolve(href);
+    let mut target = current.resolve(href);
+    if let Some((_, id)) = href.split_once('#') {
+        target = Url::new(format!(
+            "{}#{id}",
+            target.as_str().split('#').next().unwrap_or_default()
+        ));
+    }
     match target.scheme().as_str() {
         "http" | "https" => Ok(Request::get(target)),
         "file" if current.scheme() == "file" => Ok(Request::get(target)),

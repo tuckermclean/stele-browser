@@ -1,45 +1,39 @@
-//! Stele — a document-web browser for the 486.
-//!
-//! With no arguments, `main` prints the M0 hello (acceptance A4's golden;
-//! `goldens/m0-hello.txt`) — untouched by this packet. `--headless
-//! --dump-text <path-or-url> [--cols N]` (P7, M2) drives the full
-//! fetch->parse->cascade->box-tree->layout->tty pipeline and prints the
-//! resulting text grid: fetch (`file://`/bare local path or `http://` via
-//! the P3 fetch layer) -> `dom::parser::parse` -> `style::cascade::cascade`
-//! (no author sheets yet — that's a later packet) -> `layout::box_tree::
-//! build_box_tree` -> `layout::layout` -> `backend::tty::render`.
-//!
-//! There is, and by construction will be, no engine anywhere in this
-//! program that runs code shipped by the wire (charter C3).
+//! Stele keeps transport, navigation and presentation policy in the host.
+//! Every shipped output mode consumes the same Lodestone document.
 
-#[cfg(feature = "lodestone")]
 mod lodestone_window;
-#[cfg(feature = "lodestone")]
 mod lodestone_png;
-#[cfg(feature = "lodestone")]
+mod lodestone_tty;
 use lodestone_png::write_lodestone_png;
+use lodestone_tty::{load_page, error_page};
 
-#[cfg(feature = "lodestone")]
-fn use_lodestone() -> bool {
-    std::env::var("STELE_LODESTONE").as_deref() == Ok("1")
-}
-
+#[cfg(test)]
 use std::collections::HashMap;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 
 use stele::backend::address_edit::AddressEdit;
 use stele::backend::chrome;
+#[cfg(test)]
 use stele::backend::raster;
+#[cfg(test)]
 use stele::backend::tty;
 use stele::browser;
+#[cfg(test)]
 use stele::dom;
 use stele::fetch::{Request, Response, Url};
+#[cfg(test)]
 use stele::frames;
+#[cfg(test)]
 use stele::layout::box_tree::build_box_tree_with_pseudo;
+#[cfg(test)]
 use stele::layout::{self, Size};
-use stele::style::{self, cascade};
+use stele::style;
+#[cfg(test)]
+use stele::style::cascade;
+#[cfg(test)]
 use stele::surface::{Color, MemSurface, Rect, Surface};
+#[cfg(test)]
 use stele::text::translit;
 
 /// Default terminal width in character cells for `--dump-text` when
@@ -50,6 +44,7 @@ const DEFAULT_COLS: usize = 80;
 /// always content-derived (`layout::block`'s root box stretches to content,
 /// never clamped to a fixed viewport height in M2), so this value is never
 /// actually load-bearing — see `layout::block::layout_tree`'s doc comments.
+#[cfg(test)]
 const HEADLESS_VIEWPORT_HEIGHT: f32 = 100_000.0;
 
 /// Fixed viewport width (CSS px) `--dump-png` lays out at, absent any CLI
@@ -475,19 +470,14 @@ fn normalize_address_input(raw: &str) -> String {
     format!("http://{s}")
 }
 
-/// Fetch `url` over whichever of the two live schemes it names, returning
-/// the full [`Response`] (not just the body) — `dump_png` needs
-/// `Response::final_url` (see its own doc comment: review finding,
-/// Important) to resolve document-relative `<img src>`s against the
-/// POST-redirect URL, not the request URL. `https` is served via the
-/// openssl-delegated transport; any genuinely unknown scheme is a clean
-/// `Err`, never a panic.
+#[cfg(test)]
 fn fetch_response(url: &Url) -> Result<Response, String> {
     stele::fetch::fetch(&Request::get(url.clone())).map_err(stele::fetch::err_to_string)
 }
 
 /// `fetch_response`'s body only — `dump_text` has no use for `final_url`
 /// (it never fetches images), so it keeps this simpler shape.
+#[cfg(test)]
 fn fetch_body(url: &Url) -> Result<Vec<u8>, String> {
     fetch_response(url).map(|r| r.body)
 }
@@ -499,9 +489,8 @@ fn fetch_body(url: &Url) -> Result<Vec<u8>, String> {
 // Provenance pane / --stats"); this is the CLI surface that finally sums and
 // prints them. STDERR only, never stdout — a `--dump-text`/`--dump-png`
 // golden must never see this line, so it's wired as a side effect
-// independent of `dump_text`/`dump_png`'s own return values (see
-// `print_stats`'s doc comment below for why it re-fetches/re-parses rather
-// than threading a flag through those two functions).
+// separate from painted output. Terminal mode inspects the same downloaded
+// response and projected runs; PNG mode also emits Lodestone counters.
 // ---------------------------------------------------------------------------
 
 /// One aggregated `--stats` snapshot: what Stele's CSS layer refused,
@@ -588,6 +577,7 @@ fn format_stats_line(counts: StatsCounts, missing_glyphs: u32) -> String {
 /// declarations are still counted (just under whichever branch is inert)
 /// regardless of which scheme flattens it in. Threading `--color-scheme`
 /// through here too is a reasonable follow-up, not required for this packet.
+#[cfg(test)]
 fn print_stats(source: &str, viewport_width_px: f32) {
     let url = resolve_url(source);
     let sheets = match fetch_body(&url) {
@@ -618,6 +608,7 @@ fn print_stats(source: &str, viewport_width_px: f32) {
 /// empty/`display:none`-everything document all yield an empty `Vec` rather
 /// than panicking — `count_missing_glyphs` is already total over an empty
 /// slice (zero missing glyphs), so no separate error path is needed here.
+#[cfg(test)]
 fn build_fragments_for_stats(source: &str, viewport_width_px: f32) -> Vec<layout::Fragment> {
     let url = resolve_url(source);
     let Ok(response) = fetch_response(&url) else { return Vec::new() };
@@ -646,6 +637,7 @@ fn build_fragments_for_stats(source: &str, viewport_width_px: f32) -> Vec<layout
 /// this thread can never leak into this total — total over an empty slice
 /// (zero) and over any fragment slice, since `translit::resolve` itself is
 /// total over any `&str`.
+#[cfg(test)]
 fn count_missing_glyphs(fragments: &[layout::Fragment]) -> u32 {
     translit::reset_missing_glyph_count();
     for f in fragments {
@@ -682,6 +674,7 @@ fn count_missing_glyphs(fragments: &[layout::Fragment]) -> u32 {
 /// node id — see its own doc comment), so this is too, including against
 /// `Dom::new()`'s trivial one-node arena or a `Dom` whose root somehow isn't
 /// an `Element` at all.
+#[cfg(test)]
 fn stamp_color_scheme(dom_tree: &mut dom::Dom, scheme: style::ColorScheme) {
     let value = match scheme {
         style::ColorScheme::Light => "light",
@@ -726,6 +719,7 @@ fn dump_text(source: &str, cols: usize) -> String {
     dump_text_opts(source, cols, style::ColorScheme::Light, false)
 }
 
+#[cfg(test)]
 fn dump_text_opts(source: &str, cols: usize, scheme: style::ColorScheme, stamp: bool) -> String {
     let url = resolve_url(source);
     // Fetch the full Response (not just the body) — m5-link-css: `<link
@@ -784,6 +778,7 @@ fn dump_text_opts(source: &str, cols: usize, scheme: style::ColorScheme, stamp: 
 /// raster image — a 1x1 blank canvas is the smallest well-formed PNG this
 /// module ever needs to produce, and `raster::encode_png` itself keys off
 /// exactly this same "1x1 white" fallback for a zero-dimension surface).
+#[cfg(test)]
 fn blank_png() -> Vec<u8> {
     raster::encode_png(&MemSurface::new(1, 1, Color::WHITE))
 }
@@ -835,6 +830,7 @@ fn dump_png(source: &str) -> Vec<u8> {
 /// resolve to any fragment (`find_fragment_top` returns `None`) degrades to
 /// `scroll_y = 0.0` — the same unscrolled render as no `--scroll-to` at all,
 /// never a panic.
+#[cfg(test)]
 fn dump_png_opts(
     source: &str,
     no_bg_images: bool,
@@ -872,6 +868,7 @@ fn dump_png_opts(
 /// is now a thin "build, then paint+encode at the bare document width"
 /// wrapper around this, so its own output is unchanged byte-for-byte —
 /// same computation, just relocated.
+#[cfg(test)]
 struct DocRender {
     fragments: Vec<layout::Fragment>,
     bg_images: HashMap<String, std::rc::Rc<stele::img::RgbaImage>>,
@@ -882,6 +879,7 @@ struct DocRender {
     final_url: Url,
 }
 
+#[cfg(test)]
 fn build_dump_png_render(
     source: &str,
     no_bg_images: bool,
@@ -1005,6 +1003,7 @@ fn write_dump_png(source: &str, out_path: &str) -> Result<(), String> {
 /// packet/fixed-viewport, `viewport_height` (see [`build_dump_png_render`]'s
 /// own doc comment) and, as of the Acid2 scroll-to-fragment packet,
 /// `scroll_to` (see [`dump_png_opts`]'s own doc comment).
+#[cfg(test)]
 fn write_dump_png_opts(
     source: &str,
     out_path: &str,
@@ -1047,6 +1046,7 @@ const CHROME_WINDOW_HEIGHT: u32 = 600;
 /// URL — rather than falling back to a bare [`blank_png`]; `chrome::draw`
 /// itself is total over any URL/status string (see its own doc comment), so
 /// there is nothing here that can panic on a hostile `source`.
+#[cfg(test)]
 fn dump_png_chrome_opts(
     source: &str,
     no_bg_images: bool,
@@ -1109,6 +1109,7 @@ fn dump_png_chrome_opts(
 /// "render is total, only the filesystem write can fail" contract
 /// [`write_dump_png_opts`] has, just calling [`dump_png_chrome_opts`]
 /// instead of [`dump_png_opts`].
+#[cfg(test)]
 fn write_dump_png_chrome_opts(
     source: &str,
     out_path: &str,
@@ -1175,6 +1176,7 @@ fn audit_contrast(source: &str) -> Result<Vec<String>, String> {
 /// [`audit_contrast`]'s real implementation, parameterized over `scheme`/
 /// `stamp` — see that function's own doc comment and [`dump_png_opts`]'s for
 /// the shared rationale.
+#[cfg(test)]
 fn audit_contrast_opts(source: &str, scheme: style::ColorScheme, stamp: bool) -> Result<Vec<String>, String> {
     let url = resolve_url(source);
     let response = fetch_response(&url)?;
@@ -1251,6 +1253,7 @@ fn render_fb_surface(source: &str, width: u32) -> Result<MemSurface, String> {
 /// [`render_fb_surface`]'s real implementation, parameterized over
 /// `no_bg_images` — see [`dump_png_opts`]'s doc comment for the same
 /// wrapper-over-parameterized-impl rationale.
+#[cfg(test)]
 fn render_fb_surface_opts(source: &str, width: u32, no_bg_images: bool) -> Result<MemSurface, String> {
     let url = resolve_url(source);
     let response = fetch_response(&url)?;
@@ -1309,20 +1312,6 @@ fn render_fb_surface_opts(source: &str, width: u32, no_bg_images: bool) -> Resul
     Ok(surface)
 }
 
-/// `--render-fb <src>`'s pipeline, parameterized by the sysfs geometry
-/// directory and device node path: render `source` to a `MemSurface` sized
-/// to the framebuffer's width (read from `sysfs_dir`; falls back to
-/// [`DEFAULT_FB_WIDTH`] and reports the geometry error to stderr if sysfs is
-/// unreadable -- e.g. no fb driver loaded), and present it through
-/// `protolith::fbdev` to `device_path`.
-///
-/// Total: every failure mode (fetch error, empty/frameset document,
-/// unreadable framebuffer geometry, unsupported `bits_per_pixel`, an absent
-/// or unwritable device) is a clean `Err(String)`, never a panic.
-///
-/// Parameterized so tests can drive the full pipeline against scratch paths
-/// (see `tests/render_fb.rs`) whatever `/sys/class/graphics/fb0` and
-/// `/dev/fb0` hold on the host. [`render_fb_opts`] supplies the real paths.
 #[cfg(test)]
 fn render_fb_to(source: &str, sysfs_dir: &Path, device_path: &Path) -> Result<(), String> {
     render_fb_to_opts(source, sysfs_dir, device_path, false)
@@ -1342,7 +1331,7 @@ fn render_fb_to_opts(source: &str, sysfs_dir: &Path, device_path: &Path, no_bg_i
         }
     };
 
-    let surface = render_fb_surface_opts(source, width, no_bg_images)?;
+    let surface = lodestone_png::render_fb_surface_opts(source, width, no_bg_images)?;
     fb_info.map_err(|e| e.to_string())?;
     let (surf_w, surf_h) = stele::surface::Surface::size(&surface);
     let frame = protolith::Frame::rgba8(surface.bytes(), surf_w, surf_h).map_err(|e| e.to_string())?;
@@ -1381,20 +1370,7 @@ fn render_fb_opts(source: &str, no_bg_images: bool) -> Result<(), String> {
     render_fb_to_opts(source, &sysfs_dir, &device_path, no_bg_images)
 }
 
-// ---------------------------------------------------------------------------
-// packet/x11: the pixel-shell page-render pipeline. Mirrors
-// `render_fb_surface_opts`'s own fetch->parse->cascade->box-tree->layout->
-// paint steps (same content-driven-height derivation), but returns a
-// [`RenderState`] rather than a painted `Surface` -- interactive RAM is
-// O(viewport), not O(document) (the tall-page doctrine): `run_x11` retains
-// only the fragment list, the bg-image map, and the document height, and
-// paints a viewport-sized band on demand via `paint_viewport_band`.
-// `backend::x11`'s pixel hit-test needs the fragments' `Interactive::Link`
-// rects for click-to-follow either way, which no painted surface could carry.
-// ---------------------------------------------------------------------------
-
-// The retained render state for `--x11` lives in the library
-// (`stele::session`): the fragment list, bg-image map and document height.
+#[cfg(test)]
 use stele::session::{RenderState, Session};
 
 /// Reflow an ALREADY-PARSED `dom` at `width` CSS px with NO fetching: only
@@ -1420,6 +1396,7 @@ fn reflow_from_dom(dom_tree: &dom::ast::Dom, final_url: &Url, width: u32) -> Res
 /// therefore pixel-identical to the corresponding rows of the old whole-doc-
 /// surface-then-crop path. `MemSurface` clips every off-band write, so this
 /// still costs O(viewport), not O(document), RAM.
+#[cfg(test)]
 fn paint_viewport_band(state: &RenderState, width: u32, band_page_y: u32, band_h: u32) -> MemSurface {
     let band_h = band_h.max(1);
     let mut band = MemSurface::new(width, band_h, Color::WHITE);
@@ -1432,6 +1409,7 @@ fn paint_viewport_band(state: &RenderState, width: u32, band_page_y: u32, band_h
 /// `run_x11` that touches the network (initial load, link click, F5 reload);
 /// a resize reflows through the session and makes no request. Total: any
 /// failure is a clean `Err`.
+#[cfg(test)]
 fn load_x11_page(url: &Url, width: u32) -> Result<(Session, RenderState), String> {
     Session::load(url, width)
 }
@@ -1446,6 +1424,7 @@ fn load_x11_page(url: &Url, width: u32) -> Result<(Session, RenderState), String
 /// exactly the window's size and hands its bytes to protolith as they are.
 /// It stays as a unit-tested helper (compiled-out of non-test builds'
 /// warnings by `allow(dead_code)`).
+#[cfg(test)]
 #[allow(dead_code)]
 fn crop_surface_rows(surface: &MemSurface, width: u32, win_height: u32, scroll_y: u32) -> Vec<u8> {
     let (sw, sh) = stele::surface::Surface::size(surface);
@@ -1476,6 +1455,7 @@ fn crop_surface_rows(surface: &MemSurface, width: u32, win_height: u32, scroll_y
 /// How many document pixel rows past the bottom of the window are still
 /// scrollable, given the full document height `doc_h` and the current
 /// window `win_h` — `0` when the whole document already fits.
+#[cfg(test)]
 fn x11_max_scroll(doc_h: u32, win_h: u32) -> u32 {
     doc_h.saturating_sub(win_h.min(doc_h))
 }
@@ -1496,6 +1476,7 @@ fn x11_max_scroll(doc_h: u32, win_h: u32) -> u32 {
 /// `#[allow(dead_code)]` because the type and its computing function
 /// (`scroll_blit`) stay correct and unit-tested pure logic, kept for a
 /// possible future viewport-confined version rather than deleted.
+#[cfg(test)]
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ScrollBlit {
@@ -1525,6 +1506,7 @@ enum ScrollBlit {
 /// never a panic/div-by-zero (this function does no division at all).
 /// See [`ScrollBlit`]'s own doc comment for why this is currently unused
 /// outside its own unit tests.
+#[cfg(test)]
 #[allow(dead_code)]
 fn scroll_blit(old_scroll: u32, new_scroll: u32, win_h: u32) -> ScrollBlit {
     if new_scroll == old_scroll {
@@ -1583,6 +1565,7 @@ const X11_LINE_SCROLL: u32 = 60;
 /// Total: a `0`-sized `lay.viewport` (a degenerate tiny window) just skips
 /// the doc copy loop — `chrome::draw` itself is already total over any
 /// window size (see its own doc comment).
+#[cfg(test)]
 fn compose_chrome_window(state: &RenderState, width: u32, height: u32, scroll_y: u32, chrome_state: &chrome::ChromeState) -> MemSurface {
     let lay = chrome::layout(width, height);
     let mut window = MemSurface::new(width, height, Color::WHITE);
@@ -1624,6 +1607,7 @@ fn compose_chrome_window(state: &RenderState, width: u32, height: u32, scroll_y:
 /// Returns nothing. A failure (building the frame, or the present itself)
 /// prints one line to stderr and is otherwise ignored, so the previous frame
 /// stays on screen and the caller cannot tell it happened.
+#[cfg(test)]
 fn x11_full_redraw(
     conn: &mut protolith::x11::Connection,
     window: protolith::x11::WindowId,
@@ -1660,6 +1644,7 @@ fn x11_full_redraw(
 /// accepted but unused (kept so call sites don't need to change) --
 /// [`scroll_blit`] is dead code kept for its still-correct, still-tested
 /// pure logic.
+#[cfg(test)]
 fn x11_scroll_to(
     conn: &mut protolith::x11::Connection,
     window: protolith::x11::WindowId,
@@ -1687,6 +1672,7 @@ fn x11_scroll_to(
 /// from its own back buffer and never reports it, so `run_x11` issues no
 /// `CopyArea` of its own; the field stays so the printed line keeps its
 /// shape.
+#[cfg(test)]
 #[derive(Default)]
 struct X11Stats {
     /// Number of event batches (one blocking wait, then a non-blocking
@@ -1705,17 +1691,6 @@ struct X11Stats {
     /// Number of frames presented.
     frames: u64,
 }
-
-/// Build the live `ChromeState` for one `run_x11` redraw from the shell's
-/// own history/status/loading/throbber state — `history.current()`'s URL
-/// (the display-only address bar), the caller-owned `status` line/`loading`
-/// flag, `throbber_frame`, and `history.can_go_back()`/`can_go_forward()`.
-/// A tiny free function rather than a closure so every one of `run_x11`'s
-/// several redraw sites can call it without fighting the borrow checker
-/// over `state`/`session`/`scroll_y`, which are ALSO mutated around the
-/// same call sites (a closure capturing `history`/`status` by reference
-/// would otherwise have to coexist with those other mutable borrows in
-/// scope).
 fn x11_chrome_state<'a>(history: &'a browser::History, status: &'a str, loading: bool, throbber_frame: u8, edit: Option<(&'a str, usize)>) -> chrome::ChromeState<'a> {
     chrome::ChromeState { url: history.current().as_str(), edit, status, loading, throbber_frame, can_go_back: history.can_go_back(), can_go_forward: history.can_go_forward() }
 }
@@ -1733,80 +1708,11 @@ fn x11_edit_arg(address_edit: &AddressEdit) -> Option<(&str, usize)> {
         None
     }
 }
-
-/// Whether window-pixel point `(x, y)` falls inside `rect` — half-open on
-/// the right/bottom edges (`x < rect.x + rect.w`), matching every other
-/// `Rect` hit-test convention in this codebase. Used to test an `XIntent::
-/// Click`'s raw window coordinates against `chrome::layout`'s `back` rect,
-/// BEFORE any viewport-offset math — the chrome bars live in window space,
-/// not document space.
-fn x11_point_in_rect(rect: Rect, x: i16, y: i16) -> bool {
-    let (x, y) = (x as i32, y as i32);
-    x >= rect.x && x < rect.x + rect.w as i32 && y >= rect.y && y < rect.y + rect.h as i32
-}
-
-/// `stele --x11 <url>`: open a real X11 window through `protolith::x11` (a
-/// core-protocol client that also works on a bitmap-only kdrive/Xfbdev
-/// server) and drive it interactively. Each loop iteration DRAINS every
-/// event currently available (one blocking `wait_event`, then non-blocking
-/// `poll_event`s until empty) rather than acting on one event at a time,
-/// classifies each protolith event to an `XIntent` ([`classify_x11_intent`]),
-/// and folds the batch with `xproto::coalesce` (adjacent scrolls sum, only
-/// the LAST resize in a burst survives) before acting -- this is what keeps
-/// the loop responsive under an input burst (a held-down scroll wheel, a
-/// dragged resize) instead of replaying every individual event's full
-/// repaint. There is no expose handling here: protolith keeps each window's
-/// last presented frame in a server-side back buffer and repaints exposed
-/// areas itself (and gives the window keyboard focus when it is mapped), so
-/// no redraw event reaches this loop. Scroll intents (arrow keys/PageUp/
-/// PageDown/mouse wheel) repaint via [`x11_scroll_to`] (a full recompose of
-/// the viewport band and chrome, no re-layout); `F5` reloads; a left click
-/// pixel-hit-tests the current fragment stream and, on a link hit,
-/// navigates; a resize re-lays-out at the new width (protolith resizes its
-/// own back buffer) and presents a frame of the new size; `q`/Escape (or
-/// the window's close button) quits.
-///
-/// Deliberately NOT unit-tested -- same split as `run_browser`'s own doc
-/// comment: there is no X server in the unit tests to open a window against
-/// (CI's `x11-smoke` job drives it under Xvfb). Every pure decision this
-/// loop makes (intent classification/coalescing, pixel hit-test,
-/// scroll-repaint planning) already IS unit-tested, in `backend::x11` and
-/// this module's own [`scroll_blit`]; this function is thin glue over those
-/// plus [`load_x11_page`]/[`Session::load`]/[`Session::reflow`]/
-/// [`x11_full_redraw`]/[`x11_scroll_to`]/[`classify_x11_intent`]. A
-/// page-load/reload/navigate failure prints to stderr and keeps the
-/// previous frame on screen rather than panicking.
-///
-/// Debug counters (`STELE_X11_STATS=1`): [`X11Stats`] is accumulated for the
-/// whole session and printed to stderr on quit. It's loop instrumentation
-/// only -- no dedicated unit test -- see the struct doc for what each field
-/// means and how it's counted.
-///
-/// Returns whether the INITIAL `protolith::x11::Connection::open()`
-/// succeeded -- `false` only when that very first call fails (no reachable
-/// server, or a setup protolith cannot use, e.g. no TrueColor visual), so a caller can fall back to another shell
-/// instead of the connect failure being fatal by construction. Deliberately
-/// NOT what it sounds like for every other failure mode: once connected,
-/// every LATER setup failure (window creation) is a genuine, unexpected
-/// error against a server we DID reach, so those keep their existing "print
-/// and exit the process" handling rather than returning `false` -- this
-/// return value only ever answers "did we manage to connect at all", not
-/// "did the whole session go well". See packet/x11-autodetect's two call
-/// sites in `main` for how the two outcomes (explicit `--x11` vs.
-/// auto-detect) are meant to react differently to a `false`.
 fn run_x11(source: &str) -> bool {
     use protolith::x11::{Connection, WindowOptions};
-    use stele::backend::x11 as xproto;
+    use stele::backend::x11::XIntent;
 
-    // Debug-only counters, gated on STELE_X11_STATS so a normal run pays
-    // nothing but the env lookup. See X11Stats's doc comment for the
-    // per-field counting rules (some fields are exact, some are honest
-    // approximations taken at the run_x11 call site rather than threaded
-    // through the paint helpers).
-    let x11_stats_enabled = std::env::var("STELE_X11_STATS").is_ok();
-    let mut stats = X11Stats::default();
-
-    let mut history = browser::History::new(resolve_url(source));
+    let history = browser::History::new(resolve_url(source));
 
     let mut conn = match Connection::open() {
         Ok(c) => c,
@@ -1817,8 +1723,8 @@ fn run_x11(source: &str) -> bool {
         Err(_) => return false,
     };
 
-    let mut width = DEFAULT_X11_WIDTH;
-    let mut height = DEFAULT_X11_HEIGHT;
+    let width = DEFAULT_X11_WIDTH;
+    let height = DEFAULT_X11_HEIGHT;
 
     // protolith maps the window, owns its back buffer, repaints exposures
     // and takes keyboard focus once the window is viewable.
@@ -1829,476 +1735,26 @@ fn run_x11(source: &str) -> bool {
             std::process::exit(1);
         }
     };
-
-    #[cfg(feature = "lodestone")]
-    if use_lodestone() {
-        if let Err(e) = lodestone_window::run(conn, window, history) {
-            eprintln!("stele: --x11: {e}");
-            std::process::exit(1);
+    // Only resize events enter this callback. Their classification is
+    // independent of the previous page height and the address field's focus.
+    let resize = |event: &protolith::x11::Event| match classify_x11_intent(event, 0, false)? {
+        XIntent::Resize { w, h } => {
+            // Bound both Lodestone's viewport and the full window canvas
+            // before the worker reflows the current document in place.
+            let (width, height) = (u32::from(w), u32::from(h));
+            (width <= 32767 && height <= 4096 && width * height <= 3840 * 2160)
+                .then_some((width, height))
         }
-        return true;
-    }
-
-    // Chrome state (packet/browser-chrome T3): `history` above already owns
-    // the current URL (the address bar's content); these three are the rest
-    // of what `chrome::ChromeState` needs each redraw. `throbber_frame`
-    // advances by one on EVERY redraw (see `x11_chrome_state`'s call
-    // sites below) -- `chrome::draw`'s own throbber only actually animates
-    // while `loading` is true, so the exact cadence elsewhere is harmless.
-    let mut status = String::from("Done");
-    let mut loading = false;
-    let mut throbber_frame: u8 = 0;
-
-    // packet/chrome-address-edit: the address bar's own edit-buffer state
-    // (focus/buffer/cursor) -- a pure `AddressEdit`, mutated directly by the
-    // new `XIntent::Edit` match arm below and read by every
-    // `x11_chrome_state`/`classify_x11_intent` call site (via `edit_arg`/
-    // `address_edit.focused`) so the chrome always reflects whatever's
-    // currently being typed.
-    let mut address_edit = AddressEdit::default();
-
-    let mut scroll_y: u32 = 0;
-    let (mut session, mut state) = match load_x11_page(history.current(), width) {
-        Ok(v) => v,
-        Err(e) => {
-            eprintln!("stele: --x11: initial page load failed: {e}");
-            status = format!("Failed to load: {e}");
-            (
-                Session::empty(history.current().clone()),
-                RenderState { fragments: Vec::new(), bg_images: std::collections::HashMap::new(), doc_height: 1 },
-            )
-        }
+        _ => None,
     };
-
-    throbber_frame = throbber_frame.wrapping_add(1);
-    x11_full_redraw(&mut conn, window, &state, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
-    stats.frames += 1;
-    stats.put_image_bytes += width as u64 * height as u64 * 4;
-
-    loop {
-        // One blocking wait, then everything already queued.
-        let mut batch = Vec::new();
-        let first = match conn.wait_event() {
-            Ok(ev) => ev,
-            Err(e) => {
-                eprintln!("stele: --x11: connection closed: {e}");
-                if x11_stats_enabled {
-                    print_x11_stats(&stats);
-                }
-                break;
-            }
-        };
-        batch.push(first);
-        let mut closed = false;
-        loop {
-            match conn.poll_event() {
-                Ok(Some(ev)) => batch.push(ev),
-                Ok(None) => break,
-                Err(e) => {
-                    // Act on what was read, then leave (below).
-                    eprintln!("stele: --x11: connection closed: {e}");
-                    closed = true;
-                    break;
-                }
-            }
-        }
-        stats.batches += 1;
-        stats.events += batch.len() as u64;
-
-        let intents: Vec<xproto::XIntent> = batch
-            .iter()
-            // packet/chrome-address-edit: `address_edit.focused`, read fresh
-            // every batch, is what makes `q`/`Escape`/arrows/`F5` route to
-            // Edit ops instead of the global shortcuts while typing.
-            .filter_map(|ev| classify_x11_intent(ev, height, address_edit.focused))
-            .collect();
-
-        let mut quit = false;
-        for intent in xproto::coalesce(intents) {
-            match intent {
-                xproto::XIntent::Quit => {
-                    quit = true;
-                    break;
-                }
-                xproto::XIntent::ScrollBy(d) => {
-                    // Scroll clamps to the VIEWPORT band's height (`vh`),
-                    // not the whole window -- the doc only ever paints
-                    // inside `chrome::layout`'s `viewport` rect.
-                    let vh = chrome::layout(width, height).viewport.h;
-                    let max_scroll = x11_max_scroll(state.doc_height, vh);
-                    let old = scroll_y;
-                    scroll_y = ((old as i64 + d as i64).clamp(0, max_scroll as i64)) as u32;
-                    if scroll_y != old {
-                        stats.scrolls += 1;
-                        throbber_frame = throbber_frame.wrapping_add(1);
-                        x11_scroll_to(&mut conn, window, &state, width, height, old, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
-                        stats.frames += 1;
-                        stats.put_image_bytes += width as u64 * height as u64 * 4;
-                    }
-                }
-                xproto::XIntent::Click { x, y } => {
-                    let lay = chrome::layout(width, height);
-
-                    // packet/chrome-address-edit: "blur first, then act" --
-                    // a click ANYWHERE outside the address field while it's
-                    // focused cancels the in-progress edit (no commit, no
-                    // navigation) before whatever that click normally does
-                    // (back/reload/attest/a document link, or dead chrome
-                    // space) runs below. A click INSIDE the address field
-                    // while already focused is handled by the dedicated
-                    // focus branch further down (a no-op for this MVP -- no
-                    // click-to-position-cursor).
-                    if address_edit.focused && !x11_point_in_rect(lay.address, x, y) {
-                        address_edit.blur();
-                        // Redraw right away so a click on DEAD chrome space
-                        // (which none of the branches below act on) still
-                        // visibly reverts the address field to the real
-                        // current URL immediately, not just on the next
-                        // unrelated repaint. A branch below that also acts
-                        // on this same click (back/reload/attest/a document
-                        // link) does its own further redraw(s) on top of
-                        // this one -- harmless, matches this function's
-                        // existing "redraw after every state change" style.
-                        throbber_frame = throbber_frame.wrapping_add(1);
-                        x11_full_redraw(&mut conn, window, &state, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
-                        stats.frames += 1;
-                        stats.put_image_bytes += width as u64 * height as u64 * 4;
-                    }
-
-                    if x11_point_in_rect(lay.back, x, y) && history.can_go_back() {
-                        // Back button: pop history, then reload whatever
-                        // that lands on -- same load path/status/throbber
-                        // treatment as a link click or F5, just sourced from
-                        // `history.back()` instead of `history.navigate()`.
-                        if history.back() {
-                            status = format!("Loading {}...", history.current().as_str());
-                            loading = true;
-                            throbber_frame = throbber_frame.wrapping_add(1);
-                            x11_full_redraw(&mut conn, window, &state, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
-                            stats.frames += 1;
-                            stats.put_image_bytes += width as u64 * height as u64 * 4;
-
-                            match load_x11_page(history.current(), width) {
-                                Ok((sess, s)) => {
-                                    session = sess;
-                                    state = s;
-                                    scroll_y = 0;
-                                    status = String::from("Done");
-                                }
-                                Err(e) => {
-                                    eprintln!("stele: --x11: back-navigation reload failed: {e}");
-                                    status = format!("Failed to load: {e}");
-                                }
-                            }
-                            loading = false;
-                            throbber_frame = throbber_frame.wrapping_add(1);
-                            x11_full_redraw(&mut conn, window, &state, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
-                            stats.frames += 1;
-                            stats.put_image_bytes += width as u64 * height as u64 * 4;
-                        }
-                    } else if x11_point_in_rect(lay.forward, x, y) && history.can_go_forward() {
-                        // Forward button (`packet/chrome-ux-fixes`): the
-                        // mirror image of the back-button branch above --
-                        // pop `history.forward`, then reload whatever that
-                        // lands on, same load/status/throbber treatment.
-                        if history.forward() {
-                            status = format!("Loading {}...", history.current().as_str());
-                            loading = true;
-                            throbber_frame = throbber_frame.wrapping_add(1);
-                            x11_full_redraw(&mut conn, window, &state, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
-                            stats.frames += 1;
-                            stats.put_image_bytes += width as u64 * height as u64 * 4;
-
-                            match load_x11_page(history.current(), width) {
-                                Ok((sess, s)) => {
-                                    session = sess;
-                                    state = s;
-                                    scroll_y = 0;
-                                    status = String::from("Done");
-                                }
-                                Err(e) => {
-                                    eprintln!("stele: --x11: forward-navigation reload failed: {e}");
-                                    status = format!("Failed to load: {e}");
-                                }
-                            }
-                            loading = false;
-                            throbber_frame = throbber_frame.wrapping_add(1);
-                            x11_full_redraw(&mut conn, window, &state, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
-                            stats.frames += 1;
-                            stats.put_image_bytes += width as u64 * height as u64 * 4;
-                        }
-                    } else if x11_point_in_rect(lay.reload, x, y) {
-                        // Reload button (packet/chrome-address-edit): the
-                        // SAME load/redraw body `XIntent::Reload`'s own arm
-                        // runs (design doc §4 -- "reuse, don't refactor",
-                        // duplicated on purpose, matching every other
-                        // branch's own duplicated load/redraw sequence in
-                        // this match).
-                        status = format!("Loading {}...", history.current().as_str());
-                        loading = true;
-                        throbber_frame = throbber_frame.wrapping_add(1);
-                        x11_full_redraw(&mut conn, window, &state, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
-                        stats.frames += 1;
-                        stats.put_image_bytes += width as u64 * height as u64 * 4;
-
-                        match load_x11_page(history.current(), width) {
-                            Ok((sess, s)) => {
-                                session = sess;
-                                state = s;
-                                scroll_y = 0;
-                                status = String::from("Done");
-                            }
-                            Err(e) => {
-                                eprintln!("stele: --x11: reload failed: {e}");
-                                status = format!("Failed to load: {e}");
-                            }
-                        }
-                        loading = false;
-                        throbber_frame = throbber_frame.wrapping_add(1);
-                        x11_full_redraw(&mut conn, window, &state, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
-                        stats.frames += 1;
-                        stats.put_image_bytes += width as u64 * height as u64 * 4;
-                    } else if x11_point_in_rect(lay.address, x, y) && !address_edit.focused {
-                        // packet/chrome-address-edit: click-to-focus, seeded
-                        // with the CURRENT real URL (never whatever was
-                        // mid-edit before -- there's nothing to restore,
-                        // `AddressEdit::blur` never remembered anything, see
-                        // its own doc comment). Chrome-only repaint (a full
-                        // redraw is fine here -- correctness first, per the
-                        // design doc's own "not mandated" note on a cheaper
-                        // partial blit).
-                        address_edit.focus(history.current().as_str());
-                        throbber_frame = throbber_frame.wrapping_add(1);
-                        x11_full_redraw(&mut conn, window, &state, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
-                        stats.frames += 1;
-                        stats.put_image_bytes += width as u64 * height as u64 * 4;
-                    } else if x11_point_in_rect(lay.attest, x, y) {
-                        // Attestations button (packet/attestation-modal): a
-                        // fixed, well-known target URL -- no document
-                        // `href` to resolve, unlike the in-page-link branch
-                        // below, but otherwise the same
-                        // navigate/load/redraw sequence.
-                        let new_url = Url::new("about:attestations");
-                        history.navigate(new_url.clone());
-
-                        status = format!("Loading {}...", new_url.as_str());
-                        loading = true;
-                        throbber_frame = throbber_frame.wrapping_add(1);
-                        x11_full_redraw(&mut conn, window, &state, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
-                        stats.frames += 1;
-                        stats.put_image_bytes += width as u64 * height as u64 * 4;
-
-                        match load_x11_page(&new_url, width) {
-                            Ok((sess, s)) => {
-                                session = sess;
-                                state = s;
-                                scroll_y = 0;
-                                status = String::from("Done");
-                            }
-                            Err(e) => {
-                                eprintln!("stele: --x11: navigation to {new_url:?} failed: {e}");
-                                status = format!("Failed to load: {e}");
-                            }
-                        }
-                        loading = false;
-                        throbber_frame = throbber_frame.wrapping_add(1);
-                        x11_full_redraw(&mut conn, window, &state, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
-                        stats.frames += 1;
-                        stats.put_image_bytes += width as u64 * height as u64 * 4;
-                    } else if y >= chrome::TOP_H as i16 && (y as u32) < chrome::TOP_H + lay.viewport.h {
-                        // Inside the viewport band: hit-test in DOCUMENT
-                        // coordinates, offset by the top bar's height and
-                        // the current scroll position -- `x` is unchanged
-                        // (the viewport spans the window's full width).
-                        let doc_x = x.max(0) as f32;
-                        let doc_y = (y as u32 - chrome::TOP_H) as f32 + scroll_y as f32;
-                        if let Some(href) = xproto::hit_test_pixel(&state.fragments, doc_x, doc_y) {
-                            let new_url = history.current().resolve(&href);
-                            history.navigate(new_url.clone());
-
-                            status = format!("Loading {}...", new_url.as_str());
-                            loading = true;
-                            throbber_frame = throbber_frame.wrapping_add(1);
-                            x11_full_redraw(&mut conn, window, &state, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
-                            stats.frames += 1;
-                            stats.put_image_bytes += width as u64 * height as u64 * 4;
-
-                            match load_x11_page(&new_url, width) {
-                                Ok((sess, s)) => {
-                                    session = sess;
-                                    state = s;
-                                    scroll_y = 0;
-                                    status = String::from("Done");
-                                }
-                                Err(e) => {
-                                    eprintln!("stele: --x11: navigation to {new_url:?} failed: {e}");
-                                    status = format!("Failed to load: {e}");
-                                }
-                            }
-                            loading = false;
-                            // New content -- full repaint, same reasoning as
-                            // a resize below.
-                            throbber_frame = throbber_frame.wrapping_add(1);
-                            x11_full_redraw(&mut conn, window, &state, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
-                            stats.frames += 1;
-                            stats.put_image_bytes += width as u64 * height as u64 * 4;
-                        }
-                    }
-                    // Else: a click somewhere else in the chrome bars (the
-                    // address field WHILE ALREADY FOCUSED -- no click-to-
-                    // position-cursor, an explicit MVP scope cut, design
-                    // doc §3 -- the throbber, a disabled back button, or a
-                    // tiny/degenerate window's dead space) -- display-only,
-                    // ignored (the blur-first handling above already ran if
-                    // it needed to).
-                }
-                xproto::XIntent::Reload => {
-                    status = format!("Loading {}...", history.current().as_str());
-                    loading = true;
-                    throbber_frame = throbber_frame.wrapping_add(1);
-                    x11_full_redraw(&mut conn, window, &state, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
-                    stats.frames += 1;
-                    stats.put_image_bytes += width as u64 * height as u64 * 4;
-
-                    match load_x11_page(history.current(), width) {
-                        Ok((sess, s)) => {
-                            session = sess;
-                            state = s;
-                            scroll_y = 0;
-                            status = String::from("Done");
-                        }
-                        Err(e) => {
-                            eprintln!("stele: --x11: reload failed: {e}");
-                            status = format!("Failed to load: {e}");
-                        }
-                    }
-                    loading = false;
-                    throbber_frame = throbber_frame.wrapping_add(1);
-                    x11_full_redraw(&mut conn, window, &state, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
-                    stats.frames += 1;
-                    stats.put_image_bytes += width as u64 * height as u64 * 4;
-                }
-                xproto::XIntent::Edit(op) => {
-                    // packet/chrome-address-edit: every op mutates
-                    // `address_edit` directly. `Commit` (on a non-empty,
-                    // non-whitespace buffer) additionally resolves + navigates
-                    // + loads, exactly like the viewport-link/attest/reload
-                    // branches above -- reusing `resolve_url` (not `Url::new`
-                    // directly) so a typed bare `example.com`-shaped string
-                    // gets the same passthrough/fallback treatment every other
-                    // Stele entry point already gives it (design doc §3;
-                    // flagged in the PR description as the pinned resolution
-                    // helper). Every other op just needs the chrome bars
-                    // repainted to reflect the new buffer/cursor/focus state.
-                    let mut already_redrawn = false;
-                    match op {
-                        xproto::EditIntent::Insert(c) => address_edit.insert_char(c),
-                        xproto::EditIntent::Backspace => address_edit.backspace(),
-                        xproto::EditIntent::Delete => address_edit.delete_forward(),
-                        xproto::EditIntent::Left => address_edit.move_left(),
-                        xproto::EditIntent::Right => address_edit.move_right(),
-                        xproto::EditIntent::Home => address_edit.move_home(),
-                        xproto::EditIntent::End => address_edit.move_end(),
-                        xproto::EditIntent::Cancel => address_edit.blur(),
-                        xproto::EditIntent::Commit => {
-                            if let Some(raw) = address_edit.commit() {
-                                // Address-bar semantics: a bare host typed here
-                                // is a WEB address, not a local file (review
-                                // finding). `normalize_address_input` prepends
-                                // `http://` to scheme-less input before the
-                                // shared `resolve_url`.
-                                let new_url = resolve_url(&normalize_address_input(&raw));
-                                history.navigate(new_url.clone());
-
-                                status = format!("Loading {}...", new_url.as_str());
-                                loading = true;
-                                throbber_frame = throbber_frame.wrapping_add(1);
-                                x11_full_redraw(&mut conn, window, &state, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
-                                stats.frames += 1;
-                                stats.put_image_bytes += width as u64 * height as u64 * 4;
-
-                                match load_x11_page(&new_url, width) {
-                                    Ok((sess, s)) => {
-                                        session = sess;
-                                        state = s;
-                                        scroll_y = 0;
-                                        status = String::from("Done");
-                                    }
-                                    Err(e) => {
-                                        eprintln!("stele: --x11: navigation to {new_url:?} failed: {e}");
-                                        status = format!("Failed to load: {e}");
-                                    }
-                                }
-                                loading = false;
-                                throbber_frame = throbber_frame.wrapping_add(1);
-                                x11_full_redraw(&mut conn, window, &state, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
-                                stats.frames += 1;
-                                stats.put_image_bytes += width as u64 * height as u64 * 4;
-                                already_redrawn = true;
-                            }
-                            // `commit()` returned `None` (empty/whitespace-
-                            // only buffer): a no-op, per `AddressEdit::
-                            // commit`'s own contract -- `focused` stays
-                            // true, nothing to navigate to. Falls through to
-                            // the generic chrome-only redraw below (harmless
-                            // even though nothing visibly changed).
-                        }
-                    }
-
-                    if !already_redrawn {
-                        throbber_frame = throbber_frame.wrapping_add(1);
-                        x11_full_redraw(&mut conn, window, &state, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
-                        stats.frames += 1;
-                        stats.put_image_bytes += width as u64 * height as u64 * 4;
-                    }
-                }
-                xproto::XIntent::Resize { w, h } => {
-                    // classify_x11_intent already screens out a 0x0 Resized
-                    // (a hostile/transient geometry) before it ever becomes
-                    // an XIntent -- nothing to re-check here.
-                    width = w as u32;
-                    height = h as u32;
-                    // protolith resizes the window's back buffer itself.
-                    match session.reflow(width) {
-                        Ok(s) => {
-                            state = s;
-                        }
-                        Err(e) => eprintln!("stele: --x11: reflow after resize failed: {e}"),
-                    }
-                    // Clamp against the NEW viewport height, not the whole
-                    // window -- same reasoning as the `ScrollBy` handler.
-                    let vh = chrome::layout(width, height).viewport.h;
-                    scroll_y = scroll_y.min(x11_max_scroll(state.doc_height, vh));
-                    // Content (and the window geometry itself) changed --
-                    // nothing on screen is safe to retain via CopyArea.
-                    throbber_frame = throbber_frame.wrapping_add(1);
-                    x11_full_redraw(&mut conn, window, &state, width, height, scroll_y, &x11_chrome_state(&history, &status, loading, throbber_frame, x11_edit_arg(&address_edit)));
-                    stats.frames += 1;
-                    stats.put_image_bytes += width as u64 * height as u64 * 4;
-                }
-                // classify_x11_intent never produces Expose: protolith repaints
-                // exposed areas from its own back buffer.
-                xproto::XIntent::Expose { .. } => {}
-            }
-        }
-        if quit || closed {
-            if x11_stats_enabled {
-                print_x11_stats(&stats);
-            }
-            break;
-        }
+    if let Err(e) = lodestone_window::run(conn, window, history, resize) {
+        eprintln!("stele: --x11: {e}");
+        std::process::exit(1);
     }
-    // Reached only via the loop's `break`s above (a clean quit, or the
-    // server closing the connection) -- both mean we DID connect and ran a
-    // real session, so this is always `true` (see the connect-failure
-    // early `return false` above for the only `false` case).
     true
 }
 
-/// Prints [`X11Stats`]'s one-line summary to stderr. Split out of
-/// [`run_x11`] purely so both quit paths (a clean `Quit` intent and the
-/// connection-closed error path) can share the same print without
-/// duplicating the format string.
+#[cfg(test)]
 fn print_x11_stats(stats: &X11Stats) {
     eprintln!(
         "stele x11 stats: {} batches, {} events, {} scrolls, {} frames, {} copy_areas, {} put_image_bytes",
@@ -2407,77 +1863,6 @@ fn classify_x11_intent(ev: &protolith::x11::Event, height: u32, address_focused:
     }
 }
 
-// ---------------------------------------------------------------------------
-// packet/shell-keyboard: the interactive shell. `stele::browser` (P7) owns
-// every actual DECISION (scroll/focus/key-parsing/history/frame rendering) —
-// pure and unit-tested there. What lives here is deliberately thin and NOT
-// unit-tested (the packet brief's own split: "this is NOT
-// end-to-end CI-testable" — no terminal in CI): raw-mode termios, terminal
-// size, the blocking read/draw loop, and gluing `stele::browser::Page`
-// together from the SAME fetch->parse->cascade->box-tree->layout pipeline
-// `dump_text`/`dump_png` already drive (see `build_page_from_dom`'s doc
-// comment for why it doesn't just reuse `dump_text` itself).
-// ---------------------------------------------------------------------------
-
-/// Build a [`browser::Page`] from an already-fetched+parsed `dom_tree`,
-/// mirroring `dump_text`'s own cascade->box-tree->layout steps exactly
-/// (same author-sheet collection, same viewport-width-from-cols convention)
-/// but keeping `dom_tree`/`styles`/`fragments` alive long enough to hand all
-/// three to `browser::Page::build` — `dump_text` can't be reused directly
-/// here since it throws those away and returns only the final rendered
-/// string. `final_url` is the document's OWN url (post-redirect, when
-/// fetched) — both the base `<link>`/`<img>`/`<a href>` resolution uses AND
-/// the `Page`'s own `url` field (what `Enter`-on-link resolves against,
-/// what the status line prints).
-fn build_page_from_dom(dom_tree: dom::Dom, final_url: &Url, cols: usize) -> browser::Page {
-    let viewport_width = cols as f32 * 8.0;
-    // Not `--color-scheme`-aware — same rationale as the note in
-    // `stele::session`'s `render`: the interactive shell has no
-    // `--color-scheme` CLI flag to read (scoped to the `--headless` dump
-    // paths only).
-    let author_sheets = stele::stylesheets::collect_all_author_sheets(&dom_tree, final_url, viewport_width, style::ColorScheme::Light);
-    let styles = cascade::cascade(&dom_tree, &author_sheets);
-    let pseudo = cascade::cascade_pseudo(&dom_tree, &author_sheets, &styles);
-    let fragments = match build_box_tree_with_pseudo(&dom_tree, &styles, &HashMap::new(), &pseudo) {
-        Some(root) => layout::layout(&root, Size { w: viewport_width, h: HEADLESS_VIEWPORT_HEIGHT }),
-        None => Vec::new(),
-    };
-    browser::Page::build(dom_tree, &styles, &fragments, cols, final_url.clone())
-}
-
-/// A minimal, always-buildable [`browser::Page`] reporting a load failure —
-/// goes through the SAME real pipeline as any other page (not a hand-built
-/// `Fragment` list) so it behaves identically in the shell (scrollable,
-/// has a status line, etc.). Used whenever a fetch/submit fails: the shell
-/// must never crash or hang on a bad URL/network error, just show something
-/// and stay driveable (Backspace still works to get back out).
-fn error_page(url: &Url, message: &str, cols: usize) -> browser::Page {
-    let html = format!("<p>Could not load {}</p><p>{}</p>", url.as_str(), message);
-    let dom_tree = dom::parser::parse(&html);
-    build_page_from_dom(dom_tree, url, cols)
-}
-
-/// Fetch + parse `url` into a [`browser::Page`] at `cols` columns; a fetch
-/// error degrades to [`error_page`] rather than propagating — matching
-/// `dump_text`/`dump_png`'s own "never a panic, never an unhandled `Err`
-/// bubbling up to `main`" totality contract, just with a visible on-screen
-/// error instead of a blank string.
-fn load_page(url: &Url, cols: usize) -> browser::Page {
-    match fetch_response(url) {
-        Ok(response) => {
-            let html = String::from_utf8_lossy(&response.body);
-            let dom_tree = dom::parser::parse(&html);
-            build_page_from_dom(dom_tree, &response.final_url, cols)
-        }
-        Err(e) => error_page(url, &e, cols),
-    }
-}
-
-/// Dispatch a form-submission [`Request`] (`browser::Command::Submit`) over
-/// whichever of the two live schemes it names — same shared `fetch::fetch`
-/// table as [`fetch_response`], just over a caller-built `Request`
-/// (method/body already set by `form::serialize_submit`) instead of a fresh
-/// `GET`.
 fn fetch_request(req: &Request) -> Result<Response, String> {
     stele::fetch::fetch(req).map_err(stele::fetch::err_to_string)
 }
@@ -2796,10 +2181,8 @@ fn run_browser(source: &str) {
                     let target = req.url.clone();
                     page = match fetch_request(&req) {
                         Ok(response) => {
-                            let html = String::from_utf8_lossy(&response.body);
-                            let dom_tree = dom::parser::parse(&html);
                             history.navigate(response.final_url.clone());
-                            build_page_from_dom(dom_tree, &response.final_url, cols)
+                            lodestone_tty::from_response(response, cols)
                         }
                         Err(e) => error_page(&target, &e, cols),
                     };
@@ -2835,13 +2218,8 @@ fn main() {
         return;
     }
 
-    #[cfg(not(feature = "lodestone"))]
-    if std::env::var("STELE_LODESTONE").as_deref() == Ok("1") {
-        eprintln!("stele: rebuild with --features lodestone to select Lodestone");
-        std::process::exit(1);
-    }
-
     let args = parse_args(&argv);
+    lodestone::projection::prefer_dark(args.color_scheme == style::ColorScheme::Dark);
     if let Some(source) = args.x11 {
         // Explicit `--x11` is a direct request for the GUI shell -- a
         // connect failure here is a loud, non-zero-exit error, NOT a
@@ -2855,61 +2233,15 @@ fn main() {
     }
     if args.headless {
         if let Some(source) = args.dump_text {
-            // --stats goes to STDERR, printed before the golden-compared
-            // stdout line -- see `print_stats`'s doc comment for why this is
-            // an independent fetch+parse pass rather than threading a flag
-            // through `dump_text` itself.
-            if args.stats {
-                print_stats(&source, args.cols as f32 * 8.0);
-            }
-            println!("{}", dump_text_opts(&source, args.cols, args.color_scheme, args.color_scheme_given));
+            let text = lodestone_tty::dump_text(&source, args.cols, args.stats, args.color_scheme);
+            println!("{text}");
             return;
         }
-        if let Some((source, out_path)) = args.dump_png {
-            #[cfg(feature = "lodestone")]
-            if use_lodestone() {
-                if let Err(e) = write_lodestone_png(
-                    &source,
-                    &out_path,
-                    args.chrome,
-                    args.viewport_height,
-                    args.scroll_to_id.as_deref(),
-                    args.stats,
-                ) {
-                    eprintln!("stele: --dump-png failed: {e}");
-                    std::process::exit(1);
-                }
-                return;
-            }
-            if args.stats {
-                print_stats(&source, DEFAULT_PNG_WIDTH as f32);
-            }
-            // packet/browser-chrome T2: `--chrome` composes the document
-            // into the browser chrome window instead of a bare document
-            // PNG; plain `--dump-png` (the default, every existing golden)
-            // takes the unchanged path below.
-            let result = if args.chrome {
-                write_dump_png_chrome_opts(
-                    &source,
-                    &out_path,
-                    args.no_bg_images,
-                    args.color_scheme,
-                    args.color_scheme_given,
-                    args.viewport_height,
-                )
-            } else {
-                write_dump_png_opts(
-                    &source,
-                    &out_path,
-                    args.no_bg_images,
-                    args.color_scheme,
-                    args.color_scheme_given,
-                    args.viewport_height,
-                    args.scroll_to_id.as_deref(),
-                )
-            };
-            if let Err(e) = result {
+        if let Some((source, path)) = args.dump_png {
+            if let Err(e) = write_lodestone_png(&source, &path, args.chrome, args.viewport_height,
+                args.scroll_to_id.as_deref(), args.stats, args.no_bg_images) {
                 eprintln!("stele: --dump-png failed: {e}");
+                std::process::exit(1);
             }
             return;
         }
@@ -2921,7 +2253,7 @@ fn main() {
             return;
         }
         if let Some(source) = args.audit_contrast {
-            match audit_contrast_opts(&source, args.color_scheme, args.color_scheme_given) {
+            match lodestone_png::audit_contrast(&source) {
                 Ok(violations) if violations.is_empty() => {
                     println!("stele: --audit-contrast: 0 violations");
                 }
@@ -2982,6 +2314,7 @@ fn main() {
 }
 
 #[cfg(test)]
+
 mod tests {
     use super::*;
 

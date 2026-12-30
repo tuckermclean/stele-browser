@@ -1,3 +1,5 @@
+paths = ["target/lodestone"]
+
 # Linker for the i486 floor target: the cross musl gcc built into the
 # monolith-builder image (CROSS_COMPILE=i486-linux-musl-).
 #

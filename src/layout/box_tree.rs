@@ -1378,7 +1378,7 @@ fn control_kind(el: &Element) -> String {
     }
 }
 
-fn control_label(dom: &Dom, el: &Element, form_action: Option<&str>) -> Option<String> {
+pub fn control_label(dom: &Dom, el: &Element, form_action: Option<&str>) -> Option<String> {
     match el.name.as_str() {
         "input" => input_label(el, form_action),
         "button" => Some(bracket_spaced(&button_label(dom, el, form_action))),

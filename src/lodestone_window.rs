@@ -39,8 +39,19 @@ enum Command {
     Input(Event),
 }
 
+// A tentative navigation only becomes a history entry once we display its first
+// frame. A superseding request can therefore cancel it without a phantom entry.
+enum Visit {
+    Initial,
+    Push,
+    Back,
+    Forward,
+    Reload,
+}
+
 enum Update {
-    Frame(Canvas, Position, bool),
+    Frame(Canvas, Position, bool, Url),
+    Quit,
     Navigate(Request),
     Status(String),
 }
@@ -58,6 +69,7 @@ impl Worker {
         let mut page: Option<Page> = None;
         let mut images = false;
         let mut id = 0;
+        let mut effective = Url::new("");
         loop {
             let command = if images {
                 match self.inbox.try_recv() {
@@ -81,12 +93,14 @@ impl Worker {
             let result = match command {
                 Some((_, Command::Open(req, (w, h), (x, y), fonts))) => {
                     images = false;
+                    // A fetch error must never let an old document answer a new
+                    // generation's resize or pointer event.
+                    page.take();
                     session.request(&req).and_then(|response| {
                         if id != self.latest.load(Ordering::Acquire) {
                             return Ok(None);
                         }
-                        // Drop the old lease before the next call into the C core.
-                        page.take();
+                        effective = response.final_url.clone();
                         let mut next = session.open_response(response, w, h, fonts)?;
                         next.document_mut().sample_memory();
                         next.document_mut().scroll_to(x, y);
@@ -105,6 +119,20 @@ impl Worker {
                 Some((_, Command::Input(event))) => {
                     let Some(view) = &mut page else { continue };
                     match view.handle(&event) {
+                        Ok(Action::Idle)
+                            if !view.control_focused()
+                                && matches!(
+                                    classify_x11_intent(&event, view.canvas().height(), false),
+                                    Some(XIntent::Quit)
+                                ) =>
+                        {
+                            if self.outbox.send((id, Update::Quit)).is_err()
+                                || self.wake.wake().is_err()
+                            {
+                                break;
+                            }
+                            continue;
+                        }
                         Ok(Action::Idle) => continue,
                         Ok(Action::Redraw) => Ok(None),
                         Ok(Action::Follow(href)) => follow(view.document().base(), &href).map(Some),
@@ -146,7 +174,7 @@ impl Worker {
                         Ok(Paint::Interrupted) => continue,
                         Ok(Paint::Complete) => {
                             let offset = view.document().offset();
-                            Update::Frame(view.compose().clone(), offset, images)
+                            Update::Frame(view.compose().clone(), offset, images, effective.clone())
                         }
                         Err(e) => {
                             images = false;
@@ -193,6 +221,7 @@ fn page_fonts(conn: &mut Connection, stats: bool) -> lodestone::PageFonts {
 struct Shell {
     conn: Connection,
     history: History,
+    pending: Option<Visit>,
     back: Vec<Position>,
     forward: Vec<Position>,
     offset: Position,
@@ -211,12 +240,24 @@ struct Shell {
 
 impl Shell {
     fn send(&self, command: Command) -> Result<(), String> {
+        // A click on a blank/loading viewport must not be replayed on new content.
+        if matches!(command, Command::Input(_)) && self.frame.is_none() {
+            return Ok(());
+        }
         self.tx
             .send((self.latest.load(Ordering::Acquire), command))
             .map_err(|_| "document worker stopped".to_string())
     }
 
-    fn open(&mut self, request: Request) -> Result<(), String> {
+    fn open(&mut self, request: Request, visit: Visit) -> Result<(), String> {
+        let offset = match visit {
+            Visit::Initial | Visit::Push => (0, 0),
+            Visit::Back => self.back.last().copied().unwrap_or_default(),
+            Visit::Forward => self.forward.last().copied().unwrap_or_default(),
+            Visit::Reload => self.offset,
+        };
+        self.pending = Some(visit);
+        self.frame = None;
         self.edit.blur();
         self.loading = true;
         self.status = "Loading...".into();
@@ -224,7 +265,7 @@ impl Shell {
         self.first_us = None;
         self.latest.fetch_add(1, Ordering::AcqRel);
         let fonts = page_fonts(&mut self.conn, self.stats);
-        self.send(Command::Open(request, self.size(), self.offset, fonts))
+        self.send(Command::Open(request, self.size(), offset, fonts))
     }
 
     fn size(&self) -> Size {
@@ -233,11 +274,29 @@ impl Shell {
     }
 
     fn navigate(&mut self, request: Request) -> Result<(), String> {
-        self.back.push(self.offset);
-        self.forward.clear();
-        self.offset = (0, 0);
-        self.history.navigate(request.url.clone());
-        self.open(request)
+        self.open(request, Visit::Push)
+    }
+
+    fn commit(&mut self, url: Url) {
+        match self.pending.take() {
+            Some(Visit::Initial) => self.history = History::new(url),
+            Some(Visit::Push) => {
+                self.back.push(self.offset);
+                self.forward.clear();
+                self.history.navigate(url);
+            }
+            Some(Visit::Back) => {
+                self.forward.push(self.offset);
+                self.back.pop();
+                self.history.back();
+            }
+            Some(Visit::Forward) => {
+                self.back.push(self.offset);
+                self.forward.pop();
+                self.history.forward();
+            }
+            Some(Visit::Reload) | None => {}
+        }
     }
 
     fn edit_address(&mut self, op: EditIntent) -> Result<(), String> {
@@ -272,16 +331,17 @@ impl Shell {
         if hit(layout.attest) {
             return self.navigate(Request::get(Url::new("about:attestations")));
         }
-        if hit(layout.back) && self.history.back() {
-            self.forward.push(self.offset);
-            self.offset = self.back.pop().unwrap_or_default();
-        } else if hit(layout.forward) && self.history.forward() {
-            self.back.push(self.offset);
-            self.offset = self.forward.pop().unwrap_or_default();
-        } else if !hit(layout.reload) {
+        let mut target = self.history.clone();
+        let visit = if hit(layout.back) && target.back() {
+            Visit::Back
+        } else if hit(layout.forward) && target.forward() {
+            Visit::Forward
+        } else if hit(layout.reload) {
+            Visit::Reload
+        } else {
             return Ok(());
-        }
-        self.open(Request::get(self.history.current().clone()))
+        };
+        self.open(Request::get(target.current().clone()), visit)
     }
 
     fn present(&mut self, window: WindowId) -> Result<(), Box<dyn std::error::Error>> {
@@ -322,6 +382,7 @@ pub(super) fn run(
     mut conn: Connection,
     window: WindowId,
     history: History,
+    resize: impl Fn(&Event) -> Option<Size>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (tx, inbox) = mpsc::channel();
     // Back pressure bounds the queue to one completed content frame.
@@ -339,6 +400,7 @@ pub(super) fn run(
     let mut shell = Shell {
         conn,
         history,
+        pending: None,
         back: Vec::new(),
         forward: Vec::new(),
         offset: (0, 0),
@@ -354,7 +416,10 @@ pub(super) fn run(
         latest,
         tx,
     };
-    shell.open(Request::get(shell.history.current().clone()))?;
+    shell.open(
+        Request::get(shell.history.current().clone()),
+        Visit::Initial,
+    )?;
     shell.present(window)?;
     loop {
         let mut event = shell.conn.wait_event()?;
@@ -378,10 +443,12 @@ pub(super) fn run(
                     continue;
                 }
                 match update {
-                    Update::Frame(canvas, offset, more) => {
+                    Update::Quit => break,
+                    Update::Frame(canvas, offset, more, url) => {
                         if (canvas.width(), canvas.height()) != shell.size() {
                             continue;
                         }
+                        shell.commit(url);
                         frame = true;
                         shell.offset = offset;
                         shell.frame = Some(canvas);
@@ -390,22 +457,18 @@ pub(super) fn run(
                     }
                     Update::Navigate(req) => shell.navigate(req)?,
                     Update::Status(message) => {
+                        shell.pending = None;
                         shell.loading = false;
                         shell.status = message;
                     }
                 }
             }
-            Event::Resized { width, height, .. } => {
-                if *width == 0
-                    || *height == 0
-                    || *width > 32767
-                    || *height > 4096
-                    || *width * *height > 3840 * 2160
-                {
+            Event::Resized { .. } => {
+                let Some((width, height)) = resize(&event) else {
                     continue;
-                }
-                shell.width = *width;
-                shell.height = *height;
+                };
+                shell.width = width;
+                shell.height = height;
                 shell.send(Command::Resize(shell.size()))?;
             }
             Event::Key {
@@ -423,7 +486,7 @@ pub(super) fn run(
                         shell.edit_address(op)?;
                     }
                 } else if *key == Key::F(5) {
-                    shell.open(Request::get(shell.history.current().clone()))?;
+                    shell.open(Request::get(shell.history.current().clone()), Visit::Reload)?;
                 } else if *key == Key::Escape {
                     break;
                 } else {

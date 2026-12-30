@@ -192,6 +192,11 @@ pub struct TextGrid {
 }
 
 impl TextGrid {
+    /// Accept a cell from the document engine's text projection.
+    pub fn put_char(&mut self, row: usize, col: usize, ch: char, fg: Color, bg: Color) {
+        self.set(row, col, Cell { ch, fg, bg });
+    }
+
     /// A blank (all-space) grid of the given size — the canvas the frames
     /// packet (`crate::frames`) builds before [`blit`](Self::blit)-ing each
     /// frame's own independently-rendered grid into place. `cols`/`rows` are
