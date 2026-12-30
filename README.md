@@ -88,8 +88,8 @@ i486 binary executing under `qemu-i386 -cpu 486` (A4).
 
 **Distribution size**
 
-CI uploads stele.gz as stele-i486. A2 reports the stripped ELF size and requires
-the gzip stream to fit in 1,474,560 bytes. Run gzip -dk stele.gz and chmod +x stele
+CI uploads `stele.gz` as `stele-i486`. A2 reports the stripped ELF size and requires
+the gzip stream to fit in 1,474,560 bytes. Run `gzip -dk stele.gz` and `chmod +x stele`
 once on the destination. The executable uses Lodestone in every mode.
 
 ## Repository map
