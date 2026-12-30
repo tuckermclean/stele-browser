@@ -32,11 +32,27 @@ pub(crate) unsafe fn apply_preferences(backgrounds: bool) {
 
 unsafe extern "C" {
     fn stele_preferences(backgrounds: i32, dark: i32);
-    fn stele_text_runs(visit: Emit, context: *mut c_void);
+    fn stele_text_runs(visit: Emit, context: *mut c_void, terminal: i32);
+    fn stele_content_height() -> u32;
     fn stele_controls(visit: Rect, context: *mut c_void);
 }
 
-pub fn text_runs(_view: &View<'_>) -> Result<Vec<TextRun>, String> {
+/// Bottom of the laid-out boxes, excluding any blank viewport tail.
+pub fn content_height(_view: &View<'_>) -> u32 {
+    // SAFETY: the borrow owns the active document until this call returns.
+    unsafe { stele_content_height() }
+}
+
+pub fn text_runs(view: &View<'_>) -> Result<Vec<TextRun>, String> {
+    collect(view, false)
+}
+
+/// Project outside markers into the text stream for the character grid.
+pub fn terminal_runs(view: &View<'_>) -> Result<Vec<TextRun>, String> {
+    collect(view, true)
+}
+
+fn collect(_view: &View<'_>, terminal: bool) -> Result<Vec<TextRun>, String> {
     unsafe extern "C" fn visit(
         ctx: *mut c_void,
         data: *const c_char,
@@ -72,7 +88,13 @@ pub fn text_runs(_view: &View<'_>) -> Result<Vec<TextRun>, String> {
     let mut output = Vec::<TextRun>::new();
     // SAFETY: the view holds the exclusive lease to the document. The C
     // walker synchronously calls visit and never keeps the context.
-    unsafe { stele_text_runs(visit, (&mut output as *mut Vec<TextRun>).cast()) };
+    unsafe {
+        stele_text_runs(
+            visit,
+            (&mut output as *mut Vec<TextRun>).cast(),
+            terminal.into(),
+        )
+    };
     Ok(output)
 }
 

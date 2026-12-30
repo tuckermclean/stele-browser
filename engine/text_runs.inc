@@ -14,6 +14,7 @@ typedef struct {
     void *ctx;
     size_t bytes, runs, work, url_bytes;
     GArray *lines;
+    int terminal;
 } stele_walk;
 
 static int stele_blend(int under, unsigned r, unsigned g, unsigned b, unsigned a)
@@ -108,6 +109,24 @@ static void stele_inline(stele_walk *walk, ns_box *b, double dx, double dy,
                 b->y + p.y / (double)NS_PANGO_SCALE) - rise;
             /* Repeated rows may share one large href. Bound the total
              * copied by the host as well as the size of each C string. */
+            // Outside markers are painted separately from the inline text.
+            // Ask the painter for the actual ordinal (including start/value
+            // and nested numbering). Inside markers are already in b->text.
+            if (walk->terminal && i == 0 && pos == (size_t)line->start_index &&
+                b->parent && b->parent->first_child == b && b->parent->dom &&
+                ns_node_is_tag(b->parent->dom, NS_TAG_LI) &&
+                !ns_paint_li_is_inside(b->parent->style) && walk->runs > 1) {
+                char label[64] = {0};
+                if (ns_paint_li_marker_text(b->parent->dom, b->parent->style, label, sizeof(label))
+                    && label[0] && strlen(label) <= walk->bytes) {
+                    const char *text = !strcmp(label, "\xe2\x80\xa2 ") ? "* " : label;
+                    size_t bytes = strlen(text);
+                    walk->bytes -= bytes;
+                    walk->runs--;
+                    walk->visit(walk->ctx, text, bytes, stele_coord(x), stele_coord(y),
+                                (unsigned)fg, paper, NULL);
+                }
+            }
             if (href) {
                 size_t size = strnlen(href, 4097);
                 if (size > 4096 || size > walk->url_bytes) href = NULL;
@@ -160,12 +179,14 @@ static void stele_walk_box(stele_walk *walk, ns_box *b, double dx, double dy,
 }
 
 void stele_text_runs(void (*visit)(void *context, const char *text, size_t len,
-                     int x, int y, unsigned fg, int bg, const char *href), void *context)
+                     int x, int y, unsigned fg, int bg, const char *href), void *context, int terminal)
 {
     if (!active || !active->root || !visit) return;
     stele_walk walk = { visit, context, HTML_CAP, 131072, 16u << 20, HTML_CAP,
-                        g_array_new(FALSE, FALSE, sizeof(double)) };
+                        g_array_new(FALSE, FALSE, sizeof(double)), terminal };
+    if (terminal) ns_paint_list_ordinals_begin();
     stele_walk_box(&walk, active->root, 0, 0, NULL, 0xffffff, NULL, 0);
+    if (terminal) ns_paint_list_ordinals_end();
     g_array_free(walk.lines, TRUE);
 }
 
@@ -183,4 +204,14 @@ void stele_controls(void (*visit)(void *, size_t, int, int, unsigned, unsigned),
             visit(context, index, stele_coord((double)rect[0] + active->scroll_x),
                   rect[1], (unsigned)rect[2], (unsigned)rect[3]);
     }
+}
+
+// The interactive scroll extent includes one viewport of empty space for
+// short pages. A full-page dump needs the bottom of the actual boxes.
+unsigned stele_content_height(void)
+{
+    if (!active || !active->root) return 1;
+    double bottom = ns_box_max_bottom(active->root, 0.0);
+    if (!isfinite(bottom) || bottom <= 0) return 1;
+    return (unsigned)fmin(active->doc_height, ceil(bottom));
 }

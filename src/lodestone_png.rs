@@ -97,7 +97,7 @@ fn render(
         }
     }
     let height = fixed.map_or_else(
-        || (view.document().extent().1.max(1) as u32).min(MAX_PNG_HEIGHT),
+        || lodestone::projection::content_height(&view).clamp(1, MAX_PNG_HEIGHT),
         |_| window_height,
     );
     // A framebuffer width comes from sysfs and can far exceed an ordinary

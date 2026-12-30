@@ -161,7 +161,7 @@ fn project(
     view.document_mut()
         .resize(Viewport::new(width, height))
         .map_err(|e| e.to_string())?;
-    let runs = host::text_runs(&view)?;
+    let runs = lodestone::projection::terminal_runs(&view)?;
     let boxes = host::control_boxes(&view);
     drop(view);
     if missing.is_some() {
