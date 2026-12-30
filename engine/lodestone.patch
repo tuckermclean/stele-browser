@@ -157,3 +157,128 @@
      /// Control bounds in viewport coordinates, useful for accessibility and tests.
      pub fn control_rects(&self) -> impl Iterator<Item = Rect> + '_ {
          self.controls
+--- a/src/fonts.rs
++++ b/src/fonts.rs
+@@ -13,9 +13,16 @@
+ #[derive(Default)]
+ pub struct PageFonts {
+     faces: HashMap<Request, Face>,
++    grid_size: Option<fn(f32) -> u32>,
+ }
+
+ impl PageFonts {
++    /// Character-grid clients have fixed-pitch strikes. Match the advance
++    /// during shaping so wrap, selection and control bounds use those cells.
++    pub fn grid(strike: fn(f32) -> u32) -> Self {
++        Self { grid_size: Some(strike), ..Self::default() }
++    }
++
+     /// Snapshot a font on the host connection. The returned metrics report
+     /// whether Protolith used its built-in fallback. An existing binding is
+     /// replaced, even on failure. Only explicitly selected CSS requests use X.
+@@ -64,6 +71,7 @@
+
+ impl ActiveFonts {
+     pub(crate) fn install(fonts: PageFonts) -> Self {
++        GRID.set(fonts.grid_size);
+         let mut bank = Box::new(fonts);
+         unsafe { lode_use_fonts((&mut *bank as *mut PageFonts).cast()) }
+         Self { _bank: bank }
+@@ -72,8 +80,20 @@
+ impl Drop for ActiveFonts {
+     fn drop(&mut self) {
+         // Invalidate all C mask borrows before freeing the owned X11 strikes.
++        GRID.set(None);
+         unsafe { lode_use_fonts(std::ptr::null_mut()) }
+     }
++}
++
++/// Normal text takes exactly one strike of vertical space on a grid.
++/// Explicit CSS line heights still go through the standard CSS path.
++#[no_mangle]
++extern "C" fn stele_grid_line_height(em: f64) -> u32 {
++    GRID.with(|cell| cell.get().map_or(0, |strike| strike(em as f32).clamp(1, 128)))
++}
++
++thread_local! {
++    static GRID: std::cell::Cell<Option<fn(f32) -> u32>> = const { std::cell::Cell::new(None) };
+ }
+
+ /// One call per glyph-cache miss, including metrics. Caller serializes entry,
+@@ -87,7 +107,7 @@
+     ch: u32,
+     out: *mut PageGlyph,
+ ) {
+-    let request = Request {
++    let mut request = Request {
+         family: match flags & 3 {
+             0 => Family::Mono,
+             2 => Family::Serif,
+@@ -98,6 +118,10 @@
+         italic: flags & 8 != 0,
+     };
+     let bank = &mut *bank.cast::<PageFonts>();
++    if let Some(strike) = bank.grid_size {
++        request.family = Family::Mono;
++        request.size_64 = strike(request.size_64 as f32 / 64.0).clamp(1, 128) * 64;
++    }
+     let face = bank
+         .faces
+         .entry(request)
+--- a/core/paint-profile.c
++++ b/core/paint-profile.c
+@@ -2316,6 +2316,9 @@
+ ns_paint_normal_line_height_px(const ns_style *s)
+ {
+     double font_size = length_or(s ? ns_style_get(s, NS_CSS_FONT_SIZE) : NULL, 16);
++    extern unsigned stele_grid_line_height(double);
++    unsigned strike = stele_grid_line_height(font_size);
++    if (strike) return strike;
+     double factor = 1.2;
+     const ns_css_value *family = s ? ns_style_get(s, NS_CSS_FONT_FAMILY) : NULL;
+     if (family && family->kind == NS_CSS_V_KEYWORD && family->u.keyword) {
+@@ -8592,7 +8595,7 @@
+     g_paint_cull_margin=margin && !strcmp(margin,"64") ? 64.0 : 400.0;
+     m16_begin();
+     ns_paint_list_ordinals_begin();
+-    rgba bg = { 254.0 / 255, 254.0 / 255, 254.0 / 255, 1 };
++    rgba bg = { 1, 1, 1, 1 };
+     canvas_background_of(root, &bg);
+     gfx_save(cr);
+     set_source_rgba(cr, bg);
+@@ -8619,7 +8622,7 @@
+                         const struct ns_selection *sel)
+ {
+     ns_paint_list_ordinals_begin();
+-    rgba bg = { 254.0 / 255, 254.0 / 255, 254.0 / 255, 1 };
++    rgba bg = { 1, 1, 1, 1 };
+     canvas_background_of(root, &bg);
+     gfx_save(cr);
+     set_source_rgba(cr, bg);
+--- a/core/layout-generated.c
++++ b/core/layout-generated.c
+@@ -9968,7 +9968,11 @@
+ flex_gap_of(const ns_style *s, double basis)
+ {
+     if (!s) return 0;
+-    return gap_px(ns_style_get(s, NS_CSS_COLUMN_GAP), ns_style_get(s, NS_CSS_GAP), basis);
++    double gap = gap_px(ns_style_get(s, NS_CSS_COLUMN_GAP), ns_style_get(s, NS_CSS_GAP), basis);
++    /* Separate touching flex items by one grid cell (D3). Leave continuous
++     * inline text alone and retain the author's nonzero column gap. */
++    extern unsigned stele_grid_line_height(double);
++    return gap == 0 ? stele_grid_line_height(16.0) / 2.0 : gap;
+ }
+
+ static double
+@@ -13198,6 +13202,11 @@
+ {
+     double gap = adjoined_margin(adjoin_margin(prev_bottom, child_top));
+     if (!at_top) return gap;
++    /* Text grids have a real border of cells around the body. Keep the
++     * first block's top margin inside that inset instead of swallowing it. */
++    extern unsigned stele_grid_line_height(double);
++    if (parent->dom && ns_node_is_tag(parent->dom, NS_TAG_BODY) &&
++        stele_grid_line_height(16.0)) return gap;
+     parent->margin.top = collapsed_margin(parent_specified_top, gap);
+     return parent->margin.top - parent_specified_top;
+ }

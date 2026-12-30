@@ -156,7 +156,13 @@ fn project(
     let width = (cols * CELL_W) as u32;
     let height = (ROWS * CELL_H) as u32;
     let _guard = host::render_guard();
-    let mut view = session.open_response(response, width, height, PageFonts::default())?;
+    // Wrap against the actual terminal strike rather than proportional page
+    // metrics. Lodestone still performs line breaking, shaping and reflow.
+    let fonts = PageFonts::grid(|px| {
+        use stele::text::{Metrics, TerminusFont};
+        TerminusFont::new().line_height(px) as u32
+    });
+    let mut view = session.open_response(response, width, height, fonts)?;
     // The window reserves a scrollbar. A terminal gets its full column count.
     view.document_mut()
         .resize(Viewport::new(width, height))
@@ -222,6 +228,12 @@ fn project(
         // Preserve the terminal's finite character repertoire, including
         // expansion of punctuation, before wrapping or measuring hit boxes.
         run.text.retain(|ch| !matches!(ch, '\u{fffc}' | '\u{2028}'));
+        // A summary marker is laid out as the leading glyph of the label.
+        if let Some(rest) = run.text.strip_prefix("▸ ") {
+            run.text = format!("> {rest}");
+        } else if let Some(rest) = run.text.strip_prefix("▾ ") {
+            run.text = format!("v {rest}");
+        }
         run.text = stele::text::translit::resolve(&run.text);
     }
     if let Some(count) = missing {
@@ -249,7 +261,13 @@ fn project(
             text.truncate(text.trim_end_matches(' ').len());
         }
         let run = &items[i].0;
-        let x = cell(run.x, CELL_W);
+        // Inline widgets can start partway into the placeholder cell.
+        // Use the cell containing their leading edge for both paint and focus.
+        let x = if items[i].1.is_some() {
+            run.x.max(0) as usize / CELL_W
+        } else {
+            cell(run.x, CELL_W)
+        };
         let start = offsets
             .get_mut(cell(run.y, CELL_H))
             .filter(|_| x < cols)
