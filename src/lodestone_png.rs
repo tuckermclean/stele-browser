@@ -90,7 +90,12 @@ fn render(
         .map_err(|e| e.to_string())?;
     view.draw().map_err(|e| e.to_string())?;
     let preview = started.elapsed();
-    view.document_mut().render().map_err(|e| e.to_string())?;
+    // Damage spans describe only the latest paint. Composite each image
+    // before the next paint replaces the spans, otherwise earlier decoded
+    // images keep their preview placeholders in the capture.
+    while view.document_mut().load_next_image().map_err(|e| e.to_string())? {
+        view.draw().map_err(|e| e.to_string())?;
+    }
     if viewport_height.is_some() {
         if let Some(id) = fragment {
             view.document_mut().fragment(id);

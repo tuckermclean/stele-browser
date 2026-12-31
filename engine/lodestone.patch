@@ -245,7 +245,7 @@
          family: match flags & 3 {
              0 => Family::Mono,
              2 => Family::Serif,
-@@ -98,6 +142,43 @@
+@@ -98,6 +142,45 @@
          italic: flags & 8 != 0,
      };
      let bank = &mut *bank.cast::<PageFonts>();
@@ -273,7 +273,9 @@
 +            rows: std::ptr::null(),
 +            ascent: i32::from(ascent) * 1024,
 +            descent: i32::from(height - ascent) * 1024,
-+            advance: i32::from(width) * 1024,
++            // The host's glyph resolver drops unsupported scalars. Keep
++            // one blank mask column for safe storage, with zero advance.
++            advance: if glyph.width == 0 { 0 } else { i32::from(width) * 1024 },
 +            left: 0,
 +            top: -i32::from(ascent),
 +            width: width.into(),
@@ -289,7 +291,7 @@
      let face = bank
          .faces
          .entry(request)
-@@ -122,5 +203,6 @@
+@@ -122,5 +205,6 @@
          stride: glyph.stride as i32,
          scale: glyph.scale.into(),
          cell: cell.into(),
@@ -308,7 +310,19 @@
      double factor = 1.2;
      const ns_css_value *family = s ? ns_style_get(s, NS_CSS_FONT_FAMILY) : NULL;
      if (family && family->kind == NS_CSS_V_KEYWORD && family->u.keyword) {
-@@ -8592,7 +8595,7 @@
+@@ -7481,7 +7484,10 @@
+ box_keeps_negative_descendants(const ns_box *b)
+ {
+     const ns_style *s = b->style;
+-    if (box_is_z_ordered(b) && box_has_z_index(b)) return TRUE;
++    /* Stele composites positioned subtrees atomically, including auto-z
++     * containers (P2). Keep negative children above their own container's
++     * paint and below its in-flow text in the same stacking pass. */
++    if (box_is_z_ordered(b)) return TRUE;
+     if (box_opacity(b) < 0.999 || box_establishes_3d(b) || box_has_filter(b))
+         return TRUE;
+     if (!s) return FALSE;
+@@ -8592,7 +8598,7 @@
      g_paint_cull_margin=margin && !strcmp(margin,"64") ? 64.0 : 400.0;
      m16_begin();
      ns_paint_list_ordinals_begin();
@@ -317,7 +331,7 @@
      canvas_background_of(root, &bg);
      gfx_save(cr);
      set_source_rgba(cr, bg);
-@@ -8619,7 +8622,7 @@
+@@ -8619,7 +8625,7 @@
                          const struct ns_selection *sel)
  {
      ns_paint_list_ordinals_begin();
@@ -336,8 +350,8 @@
 +    double gap = gap_px(ns_style_get(s, NS_CSS_COLUMN_GAP), ns_style_get(s, NS_CSS_GAP), basis);
 +    /* Separate touching flex items by one grid cell (D3). Leave continuous
 +     * inline text alone and retain the author's nonzero column gap. */
-+    extern int stele_terminal(void);
-+    return gap == 0 && stele_terminal() ? 8.0 : gap;
++    extern unsigned stele_grid_line_height(double);
++    return gap == 0 ? stele_grid_line_height(16.0) / 2.0 : gap;
  }
 
  static double
@@ -366,7 +380,20 @@
  } PageGlyph;
  extern void lode_page_glyph(void *, unsigned, unsigned, unsigned, PageGlyph *);
 
-@@ -359,13 +360,22 @@
+@@ -313,6 +314,12 @@
+         Run r=run_at(l,i);unsigned c=rune(l->text,end,&i);
+         int asc=r.shape?-r.rect.y:font_ascent(&r.font)+r.rise;
+         int desc=r.shape?r.rect.y+r.rect.height:font_descent(&r.font)-r.rise;
++        /* An inline replacement alone has no text beneath the baseline.
++         * Keep its intrinsic box instead of appending a phantom descender.
++         * Mixed lines still use the font strut and explicit alignment. */
++        if (r.shape && c == 0xfffc && v->pub.length == 3 && r.rect.y == -r.rect.height
++            && r.rect.height >= v->asc + v->desc)
++            v->desc = 0;
+         if(asc>v->asc)v->asc=asc;
+         if(desc>v->desc)v->desc=desc;
+         if(!r.shape){
+@@ -359,13 +366,22 @@
      int start=0,paragraph=1;
      for(;;){
          int p=start,x=0,last=-1,lastx=0;
@@ -390,7 +417,7 @@
              if(avail>=0&&l->wrap!=NS_PANGO_WRAP_NONE&&x+w>avail&&p>start&&run_at(l,p).allow){
                  if(l->wrap!=NS_PANGO_WRAP_CHAR&&last>start){p=last;x=lastx;break;}
                  if(l->wrap!=NS_PANGO_WRAP_WORD)break;
-@@ -375,11 +385,16 @@
+@@ -375,11 +391,16 @@
              if((c==' '||c=='	'||c=='-')&&run_at(l,p-1).allow){last=p;lastx=x;if(avail>=0&&l->wrap==NS_PANGO_WRAP_WORD&&x>avail)break;}
          }
          add_line(l,start,p,x,paragraph);
