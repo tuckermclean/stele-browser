@@ -51,7 +51,36 @@
      extern double m32_layout_right(const ns_box *, double, gboolean *);
      d->nested_scroll = FALSE;
      double right = m32_layout_right(d->root, d->layout_width, &d->nested_scroll);
-@@ -2415,3 +2425,5 @@
+@@ -2354,10 +2364,25 @@
+     return ns_element_get_attr(n,key);
+ }
+
++/* Text is resolved during layout. Attribute pointers are borrowed from
++ * the live document, so the native host copies each label before reentry.
++ * Keep the caption independent of the successful-control value. */
++const char *stele_button_fallback(const ns_node *n) {
++    const char *names[] = { "value", "aria-label", "title" };
++    for (unsigned i = 0; i < 3; i++) {
++        const char *value = ns_element_get_attr(n, names[i]);
++        if (value && value[strspn(value, " \t\n\r\f")]) return value;
++    }
++    return ns_form_is_submit_trigger(n) && ns_form_owner(n, ns_node_root(n))
++        ? "Submit" : "";
++}
++
+ const char *lode_label(const ns_node *n) {
+-    const char *s=ns_element_get_attr(n,"value");
+-    if(!s && n->first_child)s=n->first_child->text;
+-    return s?s:"Submit";
++    if (ns_node_is_tag(n, NS_TAG_BUTTON)) {
++        const char *text = n->first_child ? n->first_child->text : NULL;
++        if (text && text[strspn(text, " \t\n\r\f")]) return text;
++    }
++    return stele_button_fallback(n);
+ }
+
+ int lode_checked(const ns_node *n) {return ns_input_is_checked(n);}
+@@ -2415,3 +2440,5 @@
      ns_element_set_attr(node,"data-nd-checked","1");
      m32_edit(d,NULL,NULL,0);
  }
@@ -323,7 +352,33 @@
      double line_asc = pango_asc > asc + 0.5 ? MAX(strut_asc, pango_asc) : strut_asc;
      double line_desc = pango_desc > desc + 0.5 ? MAX(strut_desc, pango_desc)
                                                 : strut_desc;
-@@ -7481,7 +7490,10 @@
+@@ -5314,12 +5323,25 @@
+     double cx = b->x + b->margin.left + b->border.left + b->padding.left;
+     double cy = b->y + b->margin.top  + b->border.top  + b->padding.top;
+     paint_texture_drop_shadows(cr, surf, b, sx, sy, ox, oy, filter_kw);
++    // Keep an integer-sized replacement on the device grid at 1:1.
++    // A fractional inline baseline otherwise makes the sampler mix the
++    // final texel with transparent black. Preserve subpixel transforms and
++    // explicit fractional sizing, and leave object-fit letterboxes clear.
++    gfx_matrix_t matrix;
++    gfx_get_matrix(cr, &matrix);
++    gboolean fills = ox == 0 && oy == 0 && sx == cw / iw && sy == ch / ih;
++    if (fills && cw == floor(cw) && ch == floor(ch) &&
++        matrix.xx == 1 && matrix.yy == 1 && matrix.xy == 0 && matrix.yx == 0) {
++        cx = round(cx + matrix.x0) - matrix.x0;
++        cy = round(cy + matrix.y0) - matrix.y0;
++    }
+     apply_box_content_clip(cr, b);
+     gfx_rectangle(cr, cx, cy, cw, ch);
+     gfx_clip(cr);
+     gfx_translate(cr, cx + ox, cy + oy);
+     gfx_scale(cr, sx, sy);
+     gfx_set_source_surface(cr, surf, 0, 0);
++    if (fills) gfx_pattern_set_extend(gfx_get_source(cr), GFX_EXTEND_PAD);
+     const ns_css_value *ir = st ? ns_style_get(st, NS_CSS_IMAGE_RENDERING) : NULL;
+     if (ir && ir->kind == NS_CSS_V_KEYWORD && ir->u.keyword &&
+         (strcmp(ir->u.keyword, "pixelated") == 0 ||
+@@ -7481,7 +7503,10 @@
  box_keeps_negative_descendants(const ns_box *b)
  {
      const ns_style *s = b->style;
@@ -335,7 +390,7 @@
      if (box_opacity(b) < 0.999 || box_establishes_3d(b) || box_has_filter(b))
          return TRUE;
      if (!s) return FALSE;
-@@ -8592,7 +8604,7 @@
+@@ -8592,7 +8617,7 @@
      g_paint_cull_margin=margin && !strcmp(margin,"64") ? 64.0 : 400.0;
      m16_begin();
      ns_paint_list_ordinals_begin();
@@ -344,7 +399,7 @@
      canvas_background_of(root, &bg);
      gfx_save(cr);
      set_source_rgba(cr, bg);
-@@ -8619,7 +8631,7 @@
+@@ -8619,7 +8644,7 @@
                          const struct ns_selection *sel)
  {
      ns_paint_list_ordinals_begin();
@@ -355,7 +410,38 @@
      set_source_rgba(cr, bg);
 --- a/core/layout-generated.c
 +++ b/core/layout-generated.c
-@@ -9968,7 +9968,11 @@
+@@ -3264,12 +3264,9 @@
+         } else if (type && (g_ascii_strcasecmp(type, "submit") == 0 ||
+                             g_ascii_strcasecmp(type, "button") == 0 ||
+                             g_ascii_strcasecmp(type, "reset") == 0)) {
+-            const char *v = ns_element_get_attr(n, "value");
++            extern const char *stele_button_fallback(const ns_node *);
++            const char *v = stele_button_fallback(n);
+             gsize start = ctx->out->len;
+-            if (!v)
+-                v = g_ascii_strcasecmp(type, "submit") == 0 ? "Submit"
+-                  : g_ascii_strcasecmp(type, "reset")  == 0 ? "Reset"
+-                                                            : "Button";
+             int lead  = control_pad_spaces(s, NS_CSS_PADDING_LEFT);
+             int trail = control_pad_spaces(s, NS_CSS_PADDING_RIGHT);
+             g_string_append(ctx->out, "\xc2\xa0");
+@@ -3388,13 +3385,8 @@
+                 label = g_string_free(pseudo, FALSE);
+             } else {
+                 g_string_free(pseudo, TRUE);
+-                const char *aria = ns_element_get_attr(n, "aria-label");
+-                const char *title = ns_element_get_attr(n, "title");
+-                const char *value = ns_element_get_attr(n, "value");
+-                if (aria && *aria) label = g_strdup(aria);
+-                else if (title && *title) label = g_strdup(title);
+-                else if (value && *value) label = g_strdup(value);
+-                else label = g_strdup("");
++                extern const char *stele_button_fallback(const ns_node *);
++                label = g_strdup(stele_button_fallback(n));
+             }
+         }
+         if (!*label) {
+@@ -9968,7 +9960,11 @@
  flex_gap_of(const ns_style *s, double basis)
  {
      if (!s) return 0;
@@ -368,7 +454,7 @@
  }
 
  static double
-@@ -13599,6 +13603,18 @@
+@@ -13599,6 +13595,18 @@
          box->parent && !box_is_doc_root(box) && !box_establishes_bfc(box) &&
          block_height_is_auto(box, parent_content_width);
 
@@ -457,7 +543,7 @@
      l->dirty=0;
 --- a/core/css-generated.c
 +++ b/core/css-generated.c
-@@ -30453,29 +30453,34 @@
+@@ -30453,29 +30453,40 @@
      "img[align=left i] { margin-right: 3px; }\n"
      "img[align=right i] { margin-left: 3px; }\n";
 
@@ -496,7 +582,13 @@
 +            "hr { height: 0; border: 0; border-top: 1px solid gray; }";
 +        const char *headings = ":link { color: blue; } h2 { margin: 0.75em 0; } h3 { margin: 0.83em 0; }"
 +            "h4 { margin: 1.12em 0; } h5 { margin: 1.5em 0; } h6 { margin: 1.67em 0; }";
-+        char *css = g_strconcat(kUa, quirks ? kUaQuirks : "", headings,
++        /* A textless button must still size to its accessible name.
++         * Give the inline-collector path an intrinsic label to measure. */
++        const char *buttons =
++            "button:empty[title]::before { content: attr(title); }"
++            "button:empty[aria-label]::before { content: attr(aria-label); }"
++            "button:empty[value]::before { content: attr(value); }";
++        char *css = g_strconcat(kUa, buttons, quirks ? kUaQuirks : "", headings,
 +                                grid ? terminal : "", NULL);
          g_sel_internal_attrs = TRUE;
 -        standard = ns_css_stylesheet_parse(kUa, -1);
@@ -510,7 +602,7 @@
  }
 
  /* Approximates line-height: normal as 1.4375 times the font size. */
-@@ -37206,12 +37211,14 @@
+@@ -37206,12 +37217,14 @@
      ns_css_stylesheet_cache_drop();
      if(g_style_text_memo)g_hash_table_remove_all(g_style_text_memo);
      /* Keep only the standard built-in rules across browser navigations. */
