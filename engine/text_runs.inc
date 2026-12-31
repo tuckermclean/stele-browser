@@ -15,6 +15,7 @@ typedef struct {
     size_t bytes, runs, work, url_bytes;
     GArray *lines;
     int terminal;
+    void (*rule)(void *, size_t, int, int, unsigned, unsigned);
 } stele_walk;
 
 static int stele_blend(int under, unsigned r, unsigned g, unsigned b, unsigned a)
@@ -95,6 +96,20 @@ static void stele_inline(stele_walk *walk, ns_box *b, double dx, double dy,
                 if (a->kind == NS_INLINE_RISE) rise = a->rise_px;
             }
             while (end < limit && ((unsigned char)b->text[end] & 0xc0) == 0x80) ++end;
+            /* Start a fresh run after an inline replaced object. Its painted
+             * size, not the UTF-8 placeholder's character count, determines
+             * where the next word begins. */
+            if (walk->terminal && end > pos) {
+                const char *object = memchr(b->text + pos, 0xef, end - pos);
+                while (object && (size_t)(b->text + end - object) >= 3) {
+                    if (memcmp(object, "\xef\xbf\xbc", 3) == 0) {
+                        end = object - b->text + 3;
+                        break;
+                    }
+                    ++object;
+                    object = memchr(object, 0xef, b->text + end - object);
+                }
+            }
             int paper = fill ? stele_blend(bg, fill->r, fill->g, fill->b, fill->a) : bg;
             paper = stele_color(first, NS_CSS_BACKGROUND_COLOR, paper, paper);
             int fg = ink ? stele_blend(paper, ink->r, ink->g, ink->b, ink->a)
@@ -123,8 +138,15 @@ static void stele_inline(stele_walk *walk, ns_box *b, double dx, double dy,
                     size_t bytes = strlen(text);
                     walk->bytes -= bytes;
                     walk->runs--;
+                    /* An outside marker occupies its own gutter. Align the
+                     * label to the next full column of its font strike. */
+                    extern unsigned stele_grid_line_height(double);
+                    double em = b->parent->style
+                        ? ns_css_length_or(ns_style_get(b->parent->style, NS_CSS_FONT_SIZE), 16) : 16;
+                    double advance = stele_grid_line_height(em) / 2.0;
                     walk->visit(walk->ctx, text, bytes, stele_coord(x), stele_coord(y),
                                 (unsigned)fg, paper, NULL);
+                    x += g_utf8_strlen(text, bytes) * advance;
                 }
             }
             if (href) {
@@ -157,6 +179,35 @@ static void stele_walk_box(stele_walk *walk, ns_box *b, double dx, double dy,
         bg = stele_color(s, NS_CSS_BACKGROUND_COLOR, bg, bg);
         if (is_effect(ns_style_get(s, NS_CSS_BACKGROUND_IMAGE))) bg = -1;
     }
+    /* Project the actual border boxes, including row/column spans. */
+    if (walk->rule && ns_paint_box_paints_itself(b)) {
+        int hr = b->dom && ns_node_is_tag(b->dom, NS_TAG_HR);
+        if (hr || b->kind == NS_BOX_TABLE_CELL || b->kind == NS_BOX_TABLE) {
+            unsigned edges = (b->border.top >= 1) | ((b->border.right >= 1) << 1)
+                | ((b->border.bottom >= 1) << 2) | ((b->border.left >= 1) << 3);
+            /* Collapsed cell edges are shared; recover the four sides
+             * from the declared style in addition to layout's winning edges. */
+            if (s && b->kind == NS_BOX_TABLE_CELL) {
+                const ns_box *table = b->parent;
+                while (table && table->kind != NS_BOX_TABLE) table = table->parent;
+                if (table && table->style &&
+                    ns_css_keyword_is(ns_style_get(table->style, NS_CSS_BORDER_COLLAPSE), "collapse"))
+                    edges |= 16;
+                const ns_css_prop sides[] = { NS_CSS_BORDER_TOP_STYLE, NS_CSS_BORDER_RIGHT_STYLE,
+                    NS_CSS_BORDER_BOTTOM_STYLE, NS_CSS_BORDER_LEFT_STYLE };
+                for (unsigned k = 0; k < 4; k++)
+                    if (ns_css_keyword_is(ns_style_get(s, sides[k]), "solid")) edges |= 1u << k;
+            }
+            if ((edges & 15) && (!hr || (edges & 1))) {
+                walk->runs--;
+                walk->rule(walk->ctx, hr ? 1 : edges,
+                    stele_coord(dx + b->x + b->margin.left),
+                    stele_coord(dy + b->y + b->margin.top),
+                    stele_coord(ns_box_border_width(b)), stele_coord(ns_box_border_height(b)));
+                if (!walk->runs) return;
+            }
+        }
+    }
     // Controls have a separate projection. Their terminal labels replace
     // native text, so never emit their painted captions a second time.
     if (b->dom && (ns_node_is_tag(b->dom, NS_TAG_INPUT) ||
@@ -179,11 +230,12 @@ static void stele_walk_box(stele_walk *walk, ns_box *b, double dx, double dy,
 }
 
 void stele_text_runs(void (*visit)(void *context, const char *text, size_t len,
-                     int x, int y, unsigned fg, int bg, const char *href), void *context, int terminal)
+                     int x, int y, unsigned fg, int bg, const char *href), void *context, int terminal,
+                     void (*rule)(void *, size_t, int, int, unsigned, unsigned))
 {
     if (!active || !active->root || !visit) return;
     stele_walk walk = { visit, context, HTML_CAP, 131072, 16u << 20, HTML_CAP,
-                        g_array_new(FALSE, FALSE, sizeof(double)), terminal };
+                        g_array_new(FALSE, FALSE, sizeof(double)), terminal, rule };
     if (terminal) ns_paint_list_ordinals_begin();
     stele_walk_box(&walk, active->root, 0, 0, NULL, 0xffffff, NULL, 0);
     if (terminal) ns_paint_list_ordinals_end();

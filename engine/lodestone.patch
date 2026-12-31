@@ -159,11 +159,21 @@
          self.controls
 --- a/src/fonts.rs
 +++ b/src/fonts.rs
-@@ -13,9 +13,16 @@
+@@ -13,9 +13,31 @@
  #[derive(Default)]
  pub struct PageFonts {
      faces: HashMap<Request, Face>,
 +    grid_size: Option<fn(f32) -> u32>,
++    bitmap: Option<fn(char, f32, bool) -> Strike>,
++}
++
++/// A fixed-pitch host strike. Each row is right-aligned, least significant
++/// visible bit first. At most 48 pixels wide and 32 pixels tall.
++pub struct Strike {
++    pub width: u8,
++    pub height: u8,
++    pub ascent: u8,
++    pub rows: [u64; 32],
  }
 
  impl PageFonts {
@@ -173,24 +183,44 @@
 +        Self { grid_size: Some(strike), ..Self::default() }
 +    }
 +
++    /// Use the host's embedded bitmap fonts in off-screen documents.
++    pub fn bitmap(size: fn(f32) -> u32, glyph: fn(char, f32, bool) -> Strike) -> Self {
++        Self { bitmap: Some(glyph), ..Self::grid(size) }
++    }
++
      /// Snapshot a font on the host connection. The returned metrics report
      /// whether Protolith used its built-in fallback. An existing binding is
      /// replaced, even on failure. Only explicitly selected CSS requests use X.
-@@ -64,6 +71,7 @@
+@@ -50,6 +72,7 @@
+     stride: i32,
+     scale: i32,
+     cell: i32,
++    mask: [u8; 192],
+ }
+
+ extern "C" {
+@@ -64,6 +87,8 @@
 
  impl ActiveFonts {
      pub(crate) fn install(fonts: PageFonts) -> Self {
 +        GRID.set(fonts.grid_size);
++        TERMINAL.set(fonts.grid_size.is_some() && fonts.bitmap.is_none());
          let mut bank = Box::new(fonts);
          unsafe { lode_use_fonts((&mut *bank as *mut PageFonts).cast()) }
          Self { _bank: bank }
-@@ -72,8 +80,20 @@
+@@ -72,8 +97,27 @@
  impl Drop for ActiveFonts {
      fn drop(&mut self) {
          // Invalidate all C mask borrows before freeing the owned X11 strikes.
 +        GRID.set(None);
++        TERMINAL.set(false);
          unsafe { lode_use_fonts(std::ptr::null_mut()) }
      }
++}
++
++#[no_mangle]
++extern "C" fn stele_terminal() -> i32 {
++    TERMINAL.get().into()
 +}
 +
 +/// Normal text takes exactly one strike of vertical space on a grid.
@@ -201,11 +231,12 @@
 +}
 +
 +thread_local! {
++    static TERMINAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 +    static GRID: std::cell::Cell<Option<fn(f32) -> u32>> = const { std::cell::Cell::new(None) };
  }
 
  /// One call per glyph-cache miss, including metrics. Caller serializes entry,
-@@ -87,7 +107,7 @@
+@@ -87,7 +131,7 @@
      ch: u32,
      out: *mut PageGlyph,
  ) {
@@ -214,7 +245,7 @@
          family: match flags & 3 {
              0 => Family::Mono,
              2 => Family::Serif,
-@@ -98,6 +118,10 @@
+@@ -98,6 +142,43 @@
          italic: flags & 8 != 0,
      };
      let bank = &mut *bank.cast::<PageFonts>();
@@ -222,9 +253,49 @@
 +        request.family = Family::Mono;
 +        request.size_64 = strike(request.size_64 as f32 / 64.0).clamp(1, 128) * 64;
 +    }
++    if let Some(bitmap) = bank.bitmap {
++        let glyph = bitmap(char::from_u32(ch).unwrap_or(char::REPLACEMENT_CHARACTER),
++                           request.size_64 as f32 / 64.0, request.bold);
++        let width = glyph.width.clamp(1, 48);
++        let height = glyph.height.clamp(1, 32);
++        let ascent = glyph.ascent.min(height);
++        let stride = width.div_ceil(8);
++        let mut mask = [0; 192];
++        for (&row, dest) in glyph.rows.iter().zip(mask.chunks_exact_mut(stride.into())) {
++            // Terminus stores its leftmost pixel at bit zero. The
++            // Lodestone bit blitter consumes the high bit first.
++            let bits = row.reverse_bits().to_be_bytes();
++            dest.copy_from_slice(&bits[..stride as usize]);
++        }
++        // Each C cache slot owns its mask until evicted. Write the self-pointer
++        // only once it has reached its stable destination.
++        out.write(PageGlyph {
++            rows: std::ptr::null(),
++            ascent: i32::from(ascent) * 1024,
++            descent: i32::from(height - ascent) * 1024,
++            advance: i32::from(width) * 1024,
++            left: 0,
++            top: -i32::from(ascent),
++            width: width.into(),
++            height: height.into(),
++            stride: stride.into(),
++            scale: 1,
++            cell: 0,
++            mask,
++        });
++        (*out).rows = std::ptr::addr_of!((*out).mask).cast();
++        return;
++    }
      let face = bank
          .faces
          .entry(request)
+@@ -122,5 +203,6 @@
+         stride: glyph.stride as i32,
+         scale: glyph.scale.into(),
+         cell: cell.into(),
++        mask: [0; 192],
+     });
+ }
 --- a/core/paint-profile.c
 +++ b/core/paint-profile.c
 @@ -2316,6 +2316,9 @@
@@ -265,20 +336,177 @@
 +    double gap = gap_px(ns_style_get(s, NS_CSS_COLUMN_GAP), ns_style_get(s, NS_CSS_GAP), basis);
 +    /* Separate touching flex items by one grid cell (D3). Leave continuous
 +     * inline text alone and retain the author's nonzero column gap. */
-+    extern unsigned stele_grid_line_height(double);
-+    return gap == 0 ? stele_grid_line_height(16.0) / 2.0 : gap;
++    extern int stele_terminal(void);
++    return gap == 0 && stele_terminal() ? 8.0 : gap;
  }
 
  static double
-@@ -13198,6 +13202,11 @@
+@@ -13599,6 +13603,14 @@
+         box->parent && !box_is_doc_root(box) && !box_establishes_bfc(box) &&
+         block_height_is_auto(box, parent_content_width);
+
++    /* Keep the first and last block margins within their grid container.
++     * Sibling margins still adjoin in the usual way. */
++    extern int stele_terminal(void);
++    if (stele_terminal() || (box->dom && ns_node_is_tag(box->dom, NS_TAG_BODY))) {
++        collapse_top_with_parent = FALSE;
++        collapse_bottom_with_parent = FALSE;
++    }
++
+     if (style_is_flex_container(box->style) || style_is_grid_container(box->style))
+         reorder_children_by_order(box);
+
+--- a/core/text-fast.c
++++ b/core/text-fast.c
+@@ -44,6 +44,7 @@
+     const uint8_t *rows;
+     int ascent, descent, advance;
+     int left, top, width, height, stride, scale, cell;
++    uint8_t mask[192]; /* owned 48 x 32 host strike in this cache slot */
+ } PageGlyph;
+ extern void lode_page_glyph(void *, unsigned, unsigned, unsigned, PageGlyph *);
+
+@@ -359,13 +360,22 @@
+     int start=0,paragraph=1;
+     for(;;){
+         int p=start,x=0,last=-1,lastx=0;
++        int separator_end=-1;
+         while(p<l->len){
+             int next=p;unsigned c=rune(l->text,l->len,&next);
+-            if(c=='\n'||c=='\r')break;
++            /* The HTML inline collector encodes BR as a UTF-8 line separator.
++             * Keep byte offsets for links, selection and styled spans. */
++            if(c=='\n'||c=='\r'||c==0x2028||c==0x2029){separator_end=next;break;}
+             int w=advance(l,c,x,p);
+             require(x<=INT_MAX-w,"line width overflow");
+             int avail=l->width;
+             if(avail>=0&&paragraph&&l->indent>0)avail=avail>l->indent?avail-l->indent:0;
++            /* A collapsed space at the right edge is allowed to hang. It
++             * must not send the preceding word to the following line. */
++            if(avail>=0&&c==' '&&x==avail&&l->wrap!=NS_PANGO_WRAP_NONE&&run_at(l,p).allow){
++                p=next;
++                break;
++            }
+             if(avail>=0&&l->wrap!=NS_PANGO_WRAP_NONE&&x+w>avail&&p>start&&run_at(l,p).allow){
+                 if(l->wrap!=NS_PANGO_WRAP_CHAR&&last>start){p=last;x=lastx;break;}
+                 if(l->wrap!=NS_PANGO_WRAP_WORD)break;
+@@ -375,11 +385,16 @@
+             if((c==' '||c=='	'||c=='-')&&run_at(l,p-1).allow){last=p;lastx=x;if(avail>=0&&l->wrap==NS_PANGO_WRAP_WORD&&x>avail)break;}
+         }
+         add_line(l,start,p,x,paragraph);
+-        if(p<l->len&&l->text[p]!='\n'&&l->text[p]!='\r')justify_line(l,&l->lines[l->nlines-1]);
+         if(p==l->len)break;
+-        if(l->text[p]=='\n'||l->text[p]=='\r'){
+-            char c=l->text[p++];if(c=='\r'&&p<l->len&&l->text[p]=='\n')p++;paragraph=1;
+-        }else{require(p>start,"no line progress");paragraph=0;}
++        if(separator_end>=0){
++            paragraph=separator_end-p==1 || (unsigned char)l->text[p+2]==0xa9;
++            if(l->text[p]=='\r'&&separator_end<l->len&&l->text[separator_end]=='\n')separator_end++;
++            p=separator_end;
++        }else{
++            justify_line(l,&l->lines[l->nlines-1]);
++            require(p>start,"no line progress");
++            paragraph=0;
++        }
+         start=p;
+     }
+     l->dirty=0;
+--- a/core/css-generated.c
++++ b/core/css-generated.c
+@@ -30453,29 +30453,34 @@
+     "img[align=left i] { margin-right: 3px; }\n"
+     "img[align=right i] { margin-left: 3px; }\n";
+
+-static ns_css_stylesheet *standard = NULL;
+-static ns_css_stylesheet *quirks = NULL;
+-/* Returns the lazily parsed UA stylesheet, with quirks additions for quirks-mode documents. */
++/* Grid and bitmap documents can alternate on one thread. Cache each UA
++ * origin independently so neither the first render nor a resize chooses
++ * the next view's defaults. Author declarations still win the cascade. */
++static ns_css_stylesheet *stele_ua[2][2];
+ static const ns_css_stylesheet *
+ ua_sheet_for(const ns_node *doc)
  {
-     double gap = adjoined_margin(adjoin_margin(prev_bottom, child_top));
-     if (!at_top) return gap;
-+    /* Text grids have a real border of cells around the body. Keep the
-+     * first block's top margin inside that inset instead of swallowing it. */
-+    extern unsigned stele_grid_line_height(double);
-+    if (parent->dom && ns_node_is_tag(parent->dom, NS_TAG_BODY) &&
-+        stele_grid_line_height(16.0)) return gap;
-     parent->margin.top = collapsed_margin(parent_specified_top, gap);
-     return parent->margin.top - parent_specified_top;
+-
+-    if (doc && (doc->flags & NS_NODE_QUIRKS)) {
+-        if (!quirks) {
+-            char *css = g_strconcat(kUa, kUaQuirks, NULL);
+-            g_sel_internal_attrs = TRUE;
+-            quirks = ns_css_stylesheet_parse(css, -1);
+-            g_sel_internal_attrs = FALSE;
+-            g_free(css);
+-        }
+-        return quirks;
+-    }
+-    if (!standard) {
++    extern int stele_terminal(void);
++    int grid = stele_terminal();
++    int quirks = doc && (doc->flags & NS_NODE_QUIRKS);
++    ns_css_stylesheet **slot = &stele_ua[grid][quirks];
++    if (!*slot) {
++        const char *terminal = "table { border-spacing: 0; }"
++            "td, th { padding: 0 1ch 0 0; } th { text-align: start; }"
++            "input, select, button { padding: 0; border: 0; margin: 0; font: inherit; }"
++            "button { min-width: 1ch; min-height: 1em; }"
++            ":is(dir, dl, menu, ol, ul) :is(dir, dl, menu, ol, ul) { margin-block: 1em; }"
++            "hr { height: 0; border: 0; border-top: 1px solid gray; }";
++        const char *headings = ":link { color: blue; } h2 { margin: 0.75em 0; } h3 { margin: 0.83em 0; }"
++            "h4 { margin: 1.12em 0; } h5 { margin: 1.5em 0; } h6 { margin: 1.67em 0; }";
++        char *css = g_strconcat(kUa, quirks ? kUaQuirks : "", headings,
++                                grid ? terminal : "", NULL);
+         g_sel_internal_attrs = TRUE;
+-        standard = ns_css_stylesheet_parse(kUa, -1);
++        *slot = ns_css_stylesheet_parse(css, -1);
+         g_sel_internal_attrs = FALSE;
+-    }
+-    return standard;
++        g_free(css);
++    }
++    return *slot;
  }
+
+ /* Approximates line-height: normal as 1.4375 times the font size. */
+@@ -37206,12 +37211,14 @@
+     ns_css_stylesheet_cache_drop();
+     if(g_style_text_memo)g_hash_table_remove_all(g_style_text_memo);
+     /* Keep only the standard built-in rules across browser navigations. */
+-    if (!ns_getenv("M27_CACHE_UA")) {
+-        ns_css_stylesheet_free(standard);
+-        standard = NULL;
+-    }
+-    ns_css_stylesheet_free(quirks);
+-    quirks = NULL;
++    for (int grid = 0; grid < 2; ++grid) {
++        if (!ns_getenv("M27_CACHE_UA")) {
++            ns_css_stylesheet_free(stele_ua[grid][0]);
++            stele_ua[grid][0] = NULL;
++        }
++        ns_css_stylesheet_free(stele_ua[grid][1]);
++        stele_ua[grid][1] = NULL;
++    }
+     while(g_style_pool_n>0)g_free(g_style_pool[--g_style_pool_n]);
+ }
+
+--- a/core/lexbor/html/tokenizer/state.c
++++ b/core/lexbor/html/tokenizer/state.c
+@@ -2218,7 +2218,10 @@
+      * and switch to the return state.
+      */
+     /* U+003B SEMICOLON character (;) */
+-    if (tkz->is_attribute && tkz->entity_match->key != 0x3B) {
++    /* Stele preserves an unrecognized name literally. Apply the same
++     * ambiguous-prefix rule in text so a valid prefix cannot consume
++     * part of a longer name, e.g. &copycat;. */
++    if (tkz->entity_match->key != 0x3B) {
+         lxb_char_t ch;
+
+         /*
+@@ -2239,7 +2242,7 @@
+         }
+
+         /* U+003D EQUALS SIGN character (=) or ASCII alphanumeric */
+-        if (ch == 0x3D
++        if ((tkz->is_attribute && ch == 0x3D)
+             || lexbor_str_res_alphanumeric_character[ch] != LEXBOR_STR_RES_SLIP)
+         {
+             return data;

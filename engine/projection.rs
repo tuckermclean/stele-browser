@@ -32,7 +32,7 @@ pub(crate) unsafe fn apply_preferences(backgrounds: bool) {
 
 unsafe extern "C" {
     fn stele_preferences(backgrounds: i32, dark: i32);
-    fn stele_text_runs(visit: Emit, context: *mut c_void, terminal: i32);
+    fn stele_text_runs(visit: Emit, context: *mut c_void, terminal: i32, rule: Option<Rect>);
     fn stele_content_height() -> u32;
     fn stele_controls(visit: Rect, context: *mut c_void);
 }
@@ -44,15 +44,16 @@ pub fn content_height(_view: &View<'_>) -> u32 {
 }
 
 pub fn text_runs(view: &View<'_>) -> Result<Vec<TextRun>, String> {
-    collect(view, false)
+    collect(view, false).map(|(text, _)| text)
 }
 
 /// Project outside markers into the text stream for the character grid.
-pub fn terminal_runs(view: &View<'_>) -> Result<Vec<TextRun>, String> {
+pub type GridProjection = (Vec<TextRun>, Vec<ControlBox>);
+pub fn terminal_runs(view: &View<'_>) -> Result<GridProjection, String> {
     collect(view, true)
 }
 
-fn collect(_view: &View<'_>, terminal: bool) -> Result<Vec<TextRun>, String> {
+fn collect(_view: &View<'_>, terminal: bool) -> Result<GridProjection, String> {
     unsafe extern "C" fn visit(
         ctx: *mut c_void,
         data: *const c_char,
@@ -75,8 +76,8 @@ fn collect(_view: &View<'_>, terminal: bool) -> Result<Vec<TextRun>, String> {
                     .into_owned(),
             )
         };
-        let output = unsafe { &mut *ctx.cast::<Vec<TextRun>>() };
-        output.push(TextRun {
+        let output = unsafe { &mut *ctx.cast::<GridProjection>() };
+        output.0.push(TextRun {
             x,
             y,
             text: String::from_utf8_lossy(bytes).into_owned(),
@@ -85,14 +86,21 @@ fn collect(_view: &View<'_>, terminal: bool) -> Result<Vec<TextRun>, String> {
             href,
         });
     }
-    let mut output = Vec::<TextRun>::new();
+    unsafe extern "C" fn rule(ctx: *mut c_void, edges: usize, x: i32, y: i32, w: u32, h: u32) {
+        // SAFETY: this shares the text callback's owned output and lifetime.
+        unsafe { &mut *ctx.cast::<GridProjection>() }
+            .1
+            .push((edges, x, y, w, h));
+    }
+    let mut output = GridProjection::default();
     // SAFETY: the view holds the exclusive lease to the document. The C
     // walker synchronously calls visit and never keeps the context.
     unsafe {
         stele_text_runs(
             visit,
-            (&mut output as *mut Vec<TextRun>).cast(),
+            (&mut output as *mut GridProjection).cast(),
             terminal.into(),
+            terminal.then_some(rule),
         )
     };
     Ok(output)

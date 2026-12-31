@@ -52,6 +52,48 @@ pub fn open_framebuffer(
     .open_file_or_url(source, width, height, true)
 }
 
+/// Use the same embedded type strikes for document layout and framebuffer
+/// paint. Lodestone owns shaping, placement and compositing of these masks.
+fn page_fonts() -> lodestone::PageFonts {
+    use crate::style::computed::FontWeight;
+    use crate::text::{Metrics, TerminusFont};
+    lodestone::PageFonts::bitmap(
+        |px| TerminusFont::new().line_height(px) as u32,
+        |ch, px, bold| {
+            let weight = if bold {
+                FontWeight::Bold
+            } else {
+                FontWeight::Normal
+            };
+            // Use Stele's shared substitutions for typography outside the
+            // embedded repertoire. Place each replacement cell in the same
+            // mask so Lodestone can measure and paint the identical advance.
+            let font = TerminusFont::new();
+            let mut buf = [0; 4];
+            let label = match ch {
+                ' '..='~' | '\u{a0}'..='\u{ff}' => ch.encode_utf8(&mut buf) as &str,
+                _ => crate::text::translit::transliterate(ch).unwrap_or(""),
+            };
+            let mut rows = [0u64; 32];
+            let mut width = 0;
+            for c in label.chars().take(3) {
+                let glyph = font.glyph(c, weight, px);
+                for (dst, row) in rows.iter_mut().zip(glyph.rows) {
+                    *dst |= u64::from(row) << width;
+                }
+                width += glyph.cell_w;
+            }
+            let glyph = font.glyph(' ', weight, px);
+            lodestone::fonts::Strike {
+                width,
+                height: glyph.cell_h,
+                ascent: glyph.ascent,
+                rows,
+            }
+        },
+    )
+}
+
 impl Session {
     pub fn open(&self, source: &str, width: u32, height: u32) -> Result<View<'static>, String> {
         self.open_file_or_url(source, width, height, false)
@@ -78,7 +120,7 @@ impl Session {
                 return Err("frameset documents are not supported by --render-fb".into());
             }
         }
-        self.open_response(response, width, height, lodestone::PageFonts::default())
+        self.open_response(response, width, height, page_fonts())
     }
 
     pub fn open_request(
@@ -87,12 +129,7 @@ impl Session {
         width: u32,
         height: u32,
     ) -> Result<View<'static>, String> {
-        self.open_response(
-            self.request(req)?,
-            width,
-            height,
-            lodestone::PageFonts::default(),
-        )
+        self.open_response(self.request(req)?, width, height, page_fonts())
     }
 
     /// The window worker creates the session and keeps all I/O on its side.

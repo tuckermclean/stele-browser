@@ -167,7 +167,7 @@ fn project(
     view.document_mut()
         .resize(Viewport::new(width, height))
         .map_err(|e| e.to_string())?;
-    let runs = lodestone::projection::terminal_runs(&view)?;
+    let (runs, rules) = lodestone::projection::terminal_runs(&view)?;
     let boxes = host::control_boxes(&view);
     drop(view);
     if missing.is_some() {
@@ -176,9 +176,18 @@ fn project(
     // Controls and text must share wrapping and hit testing. Project each
     // real widget as a terminal run before measuring any cell positions.
     let nodes = controls(dom);
+    // A widget's native box is vertically aligned inside a shaped line.
+    // Its replacement caption must share the line's baseline, even when
+    // the box and line straddle a cell boundary.
+    let mut anchors = std::collections::BTreeMap::new();
+    for run in &runs {
+        if run.text.contains('\u{fffc}') {
+            anchors.entry(run.y).or_insert_with(Vec::new).push(run.x);
+        }
+    }
     let mut items: Vec<_> = runs.into_iter().map(|run| (run, None)).collect();
     let mut marks = std::collections::HashSet::new();
-    for (index, x, y, _, _) in boxes {
+    for (index, x, y, _, height) in boxes {
         let Some(&node) = nodes.get(index) else {
             continue;
         };
@@ -206,6 +215,11 @@ fn project(
             name: el.attrs.get("name").map(Into::into),
             form_action: action.map(Into::into),
         };
+        let y = anchors
+            .range(y.saturating_sub(CELL_H as i32 / 2)..=y.saturating_add(height as i32 / 2))
+            .filter(|(_, starts)| starts.iter().any(|&start| start <= x))
+            .min_by_key(|(&line, _)| line.abs_diff(y))
+            .map_or(y, |(&line, _)| line);
         let run = host::TextRun {
             x,
             y,
@@ -243,6 +257,11 @@ fn project(
     let rows = items
         .iter()
         .map(|(run, _)| cell(run.y, CELL_H) + 1)
+        .chain(
+            rules
+                .iter()
+                .map(|&(_, _, y, _, h)| (y.max(0) as usize + h as usize).div_ceil(CELL_H)),
+        )
         .max()
         .unwrap_or(0)
         .min(MAX_ROWS);
@@ -290,6 +309,68 @@ fn project(
     }
     let rows = (rows + extra).min(MAX_ROWS);
     let mut grid = TextGrid::blank(cols, rows);
+    // Paint box edges before text so narrow cells retain readable labels.
+    // Offsets include rows inserted by wrapping preceding text.
+    let row_at = |row: usize| row + offsets.get(row).copied().unwrap_or(extra);
+    let mut budget = rows * cols;
+    for (edges, x, y, w, h) in rules {
+        let left = cell(x, CELL_W);
+        let top = row_at(cell(y, CELL_H));
+        if left >= cols || top >= rows || w == 0 || h == 0 || x < 0 || y < 0 {
+            continue;
+        }
+        let right = (x.max(0) as usize + w as usize)
+            .div_ceil(CELL_W)
+            .saturating_sub(1);
+        let bottom = row_at(
+            (y.max(0) as usize + h as usize)
+                .div_ceil(CELL_H)
+                .saturating_sub(1),
+        );
+        // Shared borders have to snap to the same position as the next
+        // cell's start. A separated cell keeps its last edge inside its box.
+        let right = if edges & 16 != 0 {
+            cell(x.saturating_add_unsigned(w), CELL_W)
+        } else {
+            right
+        };
+        let right = right.max(left);
+        let bottom = bottom.max(top);
+        let mut put = |row, col, ch| {
+            grid.put_char(row, col, ch, Color::BLACK, Color::WHITE);
+        };
+        let cost = 2 * (right.min(cols) - left + bottom.min(rows) - top + 2);
+        if cost > budget {
+            break;
+        }
+        budget -= cost;
+        for x in left..=right.min(cols - 1) {
+            if edges & 1 != 0 {
+                put(top, x, '─');
+            }
+            if edges & 4 != 0 && bottom < rows {
+                put(bottom, x, '─');
+            }
+        }
+        for y in top..=bottom.min(rows - 1) {
+            if edges & 8 != 0 {
+                put(y, left, '│');
+            }
+            if edges & 2 != 0 && right < cols {
+                put(y, right, '│');
+            }
+        }
+        for (y, x, mask, ch) in [
+            (top, left, 9, '┌'),
+            (top, right, 3, '┐'),
+            (bottom, left, 12, '└'),
+            (bottom, right, 6, '┘'),
+        ] {
+            if edges & mask == mask && y < rows && x < cols {
+                put(y, x, ch);
+            }
+        }
+    }
     let mut focusables: Vec<Focusable> = Vec::new();
     let mut previous_link = false;
     for ((run, control), start) in items.into_iter().zip(starts) {
