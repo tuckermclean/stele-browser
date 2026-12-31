@@ -335,7 +335,7 @@ nodes:
     deps: [D02, S06, L01, L05, R01, R02, R03, R05, F05, B02, H05, G04]
     track: done
     status: imported
-    owns: ["tests/png_golden.rs", "tests/presentational_golden.rs", "fixtures/presentational.html", "fixtures/controls.html", "fixtures/punctuation.html", "fixtures/inline-spacing.html", "goldens/basic.png", "goldens/presentational.*", "goldens/controls.*", "goldens/punctuation.*", "goldens/inline-spacing.*", "goldens/chrome-basic.png", "goldens/attestations.png"]
+    owns: ["tests/png_golden.rs", "tests/presentational_golden.rs", "fixtures/presentational.html", "fixtures/controls.html", "fixtures/punctuation.html", "fixtures/inline-spacing.html", "goldens/basic.png", "goldens/basic-pre-lodestone.png", "goldens/presentational.*", "goldens/controls.*", "goldens/punctuation.*", "goldens/inline-spacing.*", "goldens/chrome-basic.png", "goldens/attestations.png"]
     summary: "The painting and text goldens: basic.png, presentational attributes, form-control labels, glyph fallback, inline spacing, the browser chrome screenshot (A5u, known red outside CI) and about:attestations."
   - id: G07
     name: corpus-and-robustness

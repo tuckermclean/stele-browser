@@ -4,7 +4,7 @@
 |---|---|---|---|
 | done | D02, S06, L01, L05, R01, R02, R03, R05, F05, B02, H05, G04 | R07 | S |
 
-**Owns:** `tests/png_golden.rs`, `tests/presentational_golden.rs`, `fixtures/presentational.html`, `fixtures/controls.html`, `fixtures/punctuation.html`, `fixtures/inline-spacing.html`, `goldens/basic.png`, `goldens/presentational.*`, `goldens/controls.*`, `goldens/punctuation.*`, `goldens/inline-spacing.*`, `goldens/chrome-basic.png`, `goldens/attestations.png`
+**Owns:** `tests/png_golden.rs`, `tests/presentational_golden.rs`, `fixtures/presentational.html`, `fixtures/controls.html`, `fixtures/punctuation.html`, `fixtures/inline-spacing.html`, `goldens/basic.png`, `goldens/basic-pre-lodestone.png`, `goldens/presentational.*`, `goldens/controls.*`, `goldens/punctuation.*`, `goldens/inline-spacing.*`, `goldens/chrome-basic.png`, `goldens/attestations.png`
 
 ## Purpose
 
@@ -36,6 +36,10 @@ attributes, form-control labels, glyph fallback, inline spacing, the browser chr
 A3o, A3p, A3t–A3y, A5u and A5x. R03, R05, S06 and F05 cite several of them.
 
 ## Changes
+
+R11 keeps the pre-migration PNG bytes as `goldens/basic-pre-lodestone.png` for the
+historical raster and default color scheme tests. The CLI comparison uses
+`goldens/basic.png` and verifies the live rendering engine at 800 px.
 
 none: imported
 
