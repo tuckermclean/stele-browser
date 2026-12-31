@@ -93,6 +93,31 @@ mod host {
     }
 
     #[test]
+    fn form_queries_precede_the_destination_fragment() {
+        let base = "https://example.org/dir/index.html";
+        let request = |action: &str, post, data: &[u8]| {
+            submit(base, Submission {
+                action: action.into(),
+                post,
+                encoded: data.to_vec(),
+            })
+            .unwrap()
+        };
+        let get = request("find#top", false, b"q=word+pair");
+        let empty = request("find?old=1#top", false, b"");
+        let post = request("find?old=1#top", true, b"q=word+pair");
+        assert_eq!(post.method, Method::Post);
+        assert_eq!(post.url.as_str(), "https://example.org/dir/find?old=1#top");
+        assert_eq!(post.body, b"q=word+pair");
+        assert_eq!(get.method, Method::Get);
+        assert!(get.body.is_empty() && empty.body.is_empty());
+        assert_eq!(
+            (get.url.as_str(), empty.url.as_str()),
+            ("https://example.org/dir/find?q=word+pair#top", "https://example.org/dir/find#top")
+        );
+    }
+
+    #[test]
     fn redirects_set_the_asset_base_and_missing_images_are_recoverable() {
         use std::io::{BufRead, BufReader, Write};
         use std::net::TcpListener;
