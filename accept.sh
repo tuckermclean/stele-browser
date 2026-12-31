@@ -12,14 +12,9 @@
 #   ./accept.sh              run all live checks; exit nonzero on first failure
 #   ./accept.sh --bless      regenerate golden outputs from the current binary
 #                            (never bless your own render blind — see brief §10)
-#   ./accept.sh --tty-only   run ONLY the A3 host-native tty-golden check (no
-#                            i486/qemu involvement at all). For CI: the plain
-#                            `accept` job has no Rust toolchain (qemu-user +
-#                            file only), so a cargo-dependent check has no
-#                            business running there — A3's host build+dump+
-#                            diff instead runs from the `build` job (which
-#                            already carries the pinned toolchain) via this
-#                            flag. `--bless` composes with it.
+#   ./accept.sh --tty-only   run the host checks with the pinned compiler
+#   ./accept.sh --prebuilt-host  run all checks against this run's downloaded
+#                            host and guest artifacts, without rebuilding
 #   ./accept.sh --attest-only run ONLY the three A6 attestation checks (vendor,
 #                            provenance, audit); ACCEPT/REJECT (--attest-only).
 #                            For CI's `build` job, after the i486 build.
@@ -78,11 +73,13 @@ SPEED_WALLCLOCK_BUDGET_MS="${SPEED_WALLCLOCK_BUDGET_MS:-150}"  # A5z: < 150ms ho
 
 BLESS=0
 TTY_ONLY=0
+PREBUILT_HOST=0
 ATTEST_ONLY=0
 for arg in "$@"; do
   case "$arg" in
     --bless) BLESS=1 ;;
     --tty-only) TTY_ONLY=1 ;;
+    --prebuilt-host) PREBUILT_HOST=1 ;;
     --attest-only) ATTEST_ONLY=1 ;;
   esac
 done
@@ -380,22 +377,19 @@ HOST_BIN="target/release/stele"
 GOLDEN_TTY="goldens/basic.tty.txt"
 FIXTURE_BASIC="fixtures/basic.html"
 
-# This check is cargo-dependent by nature (it builds and runs a fresh host
-# binary), and NOT every job that runs this script carries a Rust toolchain
-# — the plain `accept` CI job only has qemu-user + file (see --tty-only's
-# usage doc above). Rather than hard-failing there, treat "no cargo" as
-# PENDING: informational, not a rejection. Where cargo IS available (locally,
-# or the `build` job via `--tty-only`), the check is fully live.
-if ! command -v cargo >/dev/null 2>&1; then
+# In the guest job, repeat the document checks on the exact host from
+# the pinned build. The runner may have a system Cargo but no engine tree.
+if [ "$PREBUILT_HOST" = 0 ] && ! command -v cargo >/dev/null 2>&1; then
   pend "A3: no cargo in this environment — tty-golden check runs in the build job (pinned toolchain) instead"
 else
-  # Always (re)build: a stale `target/release/stele` from an earlier packet
-  # must never let this check silently pass/fail against old code. Plain
-  # `cargo` (no `+nightly`/`+<toolchain>` override) so rust-toolchain.toml's
-  # pin governs — see the header comment.
-  note "A3: building host binary (cargo build --release)"
-  if ! cargo build --release >/tmp/stele_a3_build.log 2>&1; then
-    bad "A3: host build failed"; sed 's/^/    /' /tmp/stele_a3_build.log
+  if [ "$PREBUILT_HOST" = 1 ]; then
+    note "A3: using host artifact from the same pinned build"
+  else
+    # Rebuild local checkouts so stale output cannot satisfy the gate.
+    note "A3: building host binary (cargo build --release)"
+    if ! cargo build --release >/tmp/stele_a3_build.log 2>&1; then
+      bad "A3: host build failed"; sed 's/^/    /' /tmp/stele_a3_build.log
+    fi
   fi
 
   if [ ! -f "$HOST_BIN" ]; then

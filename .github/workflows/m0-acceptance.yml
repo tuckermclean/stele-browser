@@ -278,14 +278,19 @@ jobs:
       - name: Unpack the shipped executable for A1 and A4
         run: gzip -dc target/i486-monolith-linux-musl/release/stele.gz > target/i486-monolith-linux-musl/release/stele
 
-      # A1 + A4 live here (the i486 artifact + qemu). A3 (tty golden) already
-      # ran, live, in the `build` job above — this plain-ubuntu job has no
-      # Rust toolchain, so accept.sh's cargo-dependent A3 block degrades to
-      # PENDING here rather than failing (see accept.sh's A3 section).
+      # The runner can have an unpinned Cargo but lacks the prepared
+      # adapter. Use this same run's host for all repeated A3/A5 checks.
+      - name: Download the pinned host binary
+        uses: actions/download-artifact@v4
+        with:
+          name: stele-host
+          path: target/release/
+
       - name: Run acceptance (A1 + A4 live)
         run: |
           chmod +x target/i486-monolith-linux-musl/release/stele accept.sh
-          ./accept.sh
+          chmod +x target/release/stele
+          ./accept.sh --prebuilt-host
 
   # x11-smoke (packet x11-responsiveness, Task 8): a NON-GATING live smoke
   # test of `stele --x11` under a real (virtual) X server. It never gates
