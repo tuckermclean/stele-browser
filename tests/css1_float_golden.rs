@@ -1,32 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! packet/block-floats golden: the real parse->cascade->box-tree->layout->
-//! raster->PNG pipeline (same wiring `stele --headless --dump-png` drives
-//! in `main.rs`, minus the fetch hop -- `fixtures/css1-float-5526c.html` is
-//! entirely self-contained, `<style>` and all, so `include_str!` matches
-//! `tests/png_golden.rs`'s own convention) run against the W3C CSS1
-//! §5.5.26 "display/box/float/clear test" fixture, asserted exact (by
-//! decoded RGBA pixels) against a checked-in golden image.
-//!
-//! `fixtures/css1-float-5526c.html`'s reference rendering
-//! (`fixtures/evidence/css1-float-5526c.reference.gif`) is a Mondrian grid:
-//! a narrow red `<dt>` column on the left spanning most of the content
-//! height, a white `<dd>` column on the right containing a row of yellow
-//! `<li>` cards side by side (NOT stacked) plus a floated `<blockquote>`/
-//! `<h1>`. Before packet/block-floats, `ComputedStyle.float`/`.clear` were
-//! complete no-ops for block-level boxes (see
-//! `fixtures/evidence/css1-float-5526c.diagnosis.md`), so Stele rendered
-//! this fixture as one tall vertical stack, in document order, full width
-//! -- nothing like the reference. This is a PROPOSED golden (brief §10
-//! blessing discipline, same as every other golden here): the implementer
-//! blesses it only after PIXEL-VERIFYING structural fidelity against the
-//! reference GIF programmatically (this project's own "verify goldens with
-//! pixel analysis" discipline -- never by eyeballing), never self-trusting
-//! it; the orchestrator/reviewer countersigns. Full pixel-identity to the
-//! W3C reference is NOT the claim (font rasterization, form-widget chrome,
-//! and Stele's 800px viewport vs. the reference's 531px all differ) --
-//! structural/positional fidelity (the red column, the white column, the
-//! side-by-side card row) is.
+//! The production CLI must match the current CSS1 float reference.
+//! The historical raster path keeps its own byte-for-byte pixel check.
+//! Both versions must preserve the left-hand red column and yellow floats.
 
 use std::collections::HashMap;
 
@@ -38,6 +14,7 @@ use stele::surface::{Color, MemSurface};
 
 const CSS1_FLOAT_HTML: &str = include_str!("../fixtures/css1-float-5526c.html");
 const GOLDEN_PNG: &[u8] = include_bytes!("../goldens/css1-float-5526c.png");
+const PRE_LODESTONE_PNG: &[u8] = include_bytes!("../goldens/css1-float-5526c.pre-lodestone.png");
 const VIEWPORT_WIDTH: u32 = 800;
 
 /// Render `html` to PNG bytes via the same pipeline `main.rs`'s `dump_png`
@@ -87,12 +64,25 @@ fn decode(bytes: &[u8]) -> (u32, u32, Vec<u8>) {
 
 #[test]
 fn css1_float_fixture_png_matches_golden_pixels() {
-    let actual_bytes = render_png(CSS1_FLOAT_HTML);
+    let path = std::env::temp_dir().join(format!("stele-float-{}.png", std::process::id()));
+    let result = std::process::Command::new(env!("CARGO_BIN_EXE_stele"))
+        .args(["--headless", "--dump-png", "fixtures/css1-float-5526c.html"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    let actual_bytes = std::fs::read(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
     let (aw, ah, apx) = decode(&actual_bytes);
     let (gw, gh, gpx) = decode(GOLDEN_PNG);
 
     assert_eq!((aw, ah), (gw, gh), "rendered PNG dimensions changed from the PROPOSED golden");
     assert_eq!(apx, gpx, "rendered PNG pixels changed from the PROPOSED golden (goldens/css1-float-5526c.png)");
+}
+
+#[test]
+fn pre_lodestone_float_pixels_are_preserved() {
+    assert_eq!(decode(&render_png(CSS1_FLOAT_HTML)), decode(PRE_LODESTONE_PNG));
 }
 
 #[test]
