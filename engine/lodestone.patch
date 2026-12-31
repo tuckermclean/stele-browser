@@ -310,7 +310,20 @@
      double factor = 1.2;
      const ns_css_value *family = s ? ns_style_get(s, NS_CSS_FONT_FAMILY) : NULL;
      if (family && family->kind == NS_CSS_V_KEYWORD && family->u.keyword) {
-@@ -7481,7 +7484,10 @@
+@@ -3072,6 +3075,12 @@
+     ns_pango_layout_get_pixel_size(layout, NULL, &ph);
+     double pango_asc = ns_pango_layout_get_baseline(layout) / (double)NS_PANGO_SCALE;
+     double pango_desc = ph - pango_asc;
++    /* In a replaced-only line there is no glyph descent. Respect the
++     * intrinsic advance measured by the shape, retaining the strut for
++     * text and mixed lines, as specified by Stele's replaced word metrics. */
++    if (b->text && b->inline_atomics->len && strlen(b->text) == 3 * b->inline_atomics->len &&
++        pango_desc == 0 && pango_asc >= asc + desc)
++        strut_desc = 0;
+     double line_asc = pango_asc > asc + 0.5 ? MAX(strut_asc, pango_asc) : strut_asc;
+     double line_desc = pango_desc > desc + 0.5 ? MAX(strut_desc, pango_desc)
+                                                : strut_desc;
+@@ -7481,7 +7490,10 @@
  box_keeps_negative_descendants(const ns_box *b)
  {
      const ns_style *s = b->style;
@@ -322,7 +335,7 @@
      if (box_opacity(b) < 0.999 || box_establishes_3d(b) || box_has_filter(b))
          return TRUE;
      if (!s) return FALSE;
-@@ -8592,7 +8598,7 @@
+@@ -8592,7 +8604,7 @@
      g_paint_cull_margin=margin && !strcmp(margin,"64") ? 64.0 : 400.0;
      m16_begin();
      ns_paint_list_ordinals_begin();
@@ -331,7 +344,7 @@
      canvas_background_of(root, &bg);
      gfx_save(cr);
      set_source_rgba(cr, bg);
-@@ -8619,7 +8625,7 @@
+@@ -8619,7 +8631,7 @@
                          const struct ns_selection *sel)
  {
      ns_paint_list_ordinals_begin();
@@ -355,14 +368,18 @@
  }
 
  static double
-@@ -13599,6 +13603,14 @@
+@@ -13599,6 +13603,18 @@
          box->parent && !box_is_doc_root(box) && !box_establishes_bfc(box) &&
          block_height_is_auto(box, parent_content_width);
 
 +    /* Keep the first and last block margins within their grid container.
 +     * Sibling margins still adjoin in the usual way. */
 +    extern int stele_terminal(void);
-+    if (stele_terminal() || (box->dom && ns_node_is_tag(box->dom, NS_TAG_BODY))) {
++    const ns_node *doc = box->dom && ns_node_is_tag(box->dom, NS_TAG_BODY)
++        ? ns_node_root(box->dom) : NULL;
++    /* The standard Stele viewport reserves the body inset. In legacy
++     * documents, adjoining edge margins can propagate to the viewport. */
++    if (stele_terminal() || (doc && !(doc->flags & NS_NODE_QUIRKS))) {
 +        collapse_top_with_parent = FALSE;
 +        collapse_bottom_with_parent = FALSE;
 +    }
