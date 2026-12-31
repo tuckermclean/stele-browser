@@ -145,3 +145,37 @@ mod host {
         assert!(paths.contains(&"/dir/absent.png".to_string()), "{paths:?}");
     }
 }
+
+#[test]
+fn button_captions_honor_author_labels_and_submit_defaults() {
+    let dir = std::env::temp_dir().join(format!("stele-r11-buttons-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("buttons.html");
+    let output = dir.join("buttons.png");
+    let render = |control: &str| {
+        fs::write(&source, format!("<!doctype html><body>{control}</body>")).unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_stele"))
+            .args(["--headless", "--dump-png"])
+            .arg(&source)
+            .arg(&output)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        let bytes = fs::read(&output).unwrap();
+        fs::remove_file(&output).unwrap();
+        bytes
+    };
+    let aria = render("<button type=button aria-label=Theme></button>");
+    let text = render("<button type=button>Theme</button>");
+    let other = render("<button type=button>Light</button>");
+    let empty = render("<input type=button>");
+    let explicit_empty = render("<input type=button value=''>");
+    let submit = render("<form><input type=submit></form>");
+    let explicit_submit = render("<form><input type=submit value=Submit></form>");
+    fs::remove_file(source).unwrap();
+    fs::remove_dir(dir).unwrap();
+    assert!(text != other, "distinct five-letter labels must paint different pixels");
+    assert!(aria == text, "aria-label must supply the empty button's caption");
+    assert!(empty == explicit_empty, "a plain button has no default caption");
+    assert!(submit == explicit_submit, "a form submit input defaults to Submit");
+}
