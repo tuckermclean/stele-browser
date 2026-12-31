@@ -1782,3 +1782,9 @@ Append-only running log. Newest at the bottom.
   after resolving it and returns early with an empty-coords `Area` if shape is `Default`, bypassing coords parsing.
   `Rect`/`Circle`/`Poly` validation is unchanged.
 - Decisions recorded: D71 (malformed coords fork) and D72 (anchor/usemap priority fork) — see DECISIONS.md.
+
+## 2026-12-30 — 486 performance experiments (packet/486-lab)
+
+Measured the merged R11 binary against fixed-grid layout, streaming PNG,
+X11 damage updates and smaller target C code. The lean build saves 140,141
+gzip bytes. See [samples and limitations](tools/486-lab/README.md).

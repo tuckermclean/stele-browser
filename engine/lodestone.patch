@@ -137,7 +137,18 @@
              ffi::m32_open(
                  html.as_ptr(),
                  html.len(),
-@@ -266,6 +268,9 @@
+@@ -215,7 +217,9 @@
+             raw,
+             resources,
+             view,
+-            rgb: vec![255; (view.width * view.height * 3) as usize],
++            // Projection clients never paint. Don't reserve three bytes
++            // for every viewport pixel unless the rasterizer needs them.
++            rgb: Vec::new(),
+             rows: vec![1; view.height as usize],
+             spans: vec![Span::default(); view.height as usize],
+             canvas: Canvas::new(view.width, view.height),
+@@ -266,6 +270,9 @@
          if view == self.view {
              return Ok(());
          }
@@ -147,6 +158,23 @@
          if unsafe {
              ffi::m32_resize(
                  self.raw,
+@@ -280,8 +287,6 @@
+         }
+         self.view = view;
+         self.scroll_to(self.x, self.y);
+-        self.rgb
+-            .resize((view.width * view.height * 3) as usize, 255);
+         self.rows.resize(view.height as usize, 1);
+         self.spans.resize(view.height as usize, Span::default());
+         self.canvas = Canvas::new(view.width, view.height);
+@@ -408,6 +413,7 @@
+         if std::env::var_os("M14_FULL_REDRAW").is_some() {
+             self.invalidate()
+         }
++        self.rgb.resize((self.view.width * self.view.height * 3) as usize, 255);
+         self.spans.fill(Span::default());
+         let result = run(self, &mut keep);
+         // C shifts the backing and dirty mask before its first cancellation check.
 --- a/src/resources.rs
 +++ b/src/resources.rs
 @@ -30,6 +30,10 @@
@@ -249,7 +277,54 @@
                  let old = w.selected();
                  let result = w.handle(event);
                  if old != w.selected() {
-@@ -327,6 +340,11 @@
+@@ -288,6 +301,20 @@
+ }
+ impl<'a> View<'a> {
+     pub fn new(document: Document<'a>) -> Result<Self> {
++        let mut view = Self::from_document(document, true);
++        view.fit()?;
++        Ok(view)
++    }
++
++    /// Terminal, framebuffer and screenshot clients already own the entire
++    /// requested viewport. Keep widgets, but don't lay out a scrollbar gutter.
++    pub fn fixed(document: Document<'a>) -> Self {
++        let mut view = Self::from_document(document, false);
++        view.place();
++        view
++    }
++
++    fn from_document(document: Document<'a>, interactive: bool) -> Self {
+         let vp = document.viewport();
+         let mut controls = Vec::new();
+         let mut node = ptr::null_mut();
+@@ -300,19 +327,20 @@
+                 controls.push(c)
+             }
+         }
+-        let mut view = Self {
++        // A fixed view without widgets needs no separate overlay canvas.
++        // The document's last completed canvas already has the final pixels.
++        let overlay = interactive || !controls.is_empty();
++        Self {
+             previous: vec![],
+             updates: vec![],
+             document,
+-            canvas: Canvas::new(vp.width, vp.height),
++            canvas: if overlay { Canvas::new(vp.width, vp.height) } else { Canvas::new(0, 0) },
+             controls,
+             focus: None,
+             bars: [Bar::new(false), Bar::new(true)],
+             pressed: None,
+             style: Style::default(),
+-        };
+-        view.fit()?;
+-        Ok(view)
++        }
+     }
+     pub fn document(&self) -> &Document<'a> {
+         &self.document
+@@ -327,19 +355,30 @@
              zoom: self.document.viewport().zoom,
          };
          vp.validate()?;
@@ -261,9 +336,12 @@
          self.canvas = Canvas::new(width, height);
          self.previous.clear();
          self.updates.clear();
-@@ -334,12 +352,15 @@
+         self.fit()
      }
      fn fit(&mut self) -> Result<()> {
++        if self.canvas.width() == 0 {
++            return Ok(());
++        }
          let (w, h) = (self.canvas.width(), self.canvas.height());
 -        let zoom = self.document.viewport().zoom;
 -        let mut size = Viewport {
@@ -283,10 +361,51 @@
          for _ in 0..3 {
              self.document.resize(size)?;
              let (x, y) = self.document.scroll_limit();
-@@ -450,6 +471,11 @@
-     pub fn canvas(&self) -> &Canvas {
-         &self.canvas
+@@ -393,6 +432,11 @@
      }
+     /// Composite the last completed paint, including controls, for staged publication.
+     pub fn compose(&mut self) -> &Canvas {
++        if self.canvas.width() == 0 {
++            self.updates.clear();
++            self.document.damage(|r| self.updates.push(r));
++            return self.document.canvas();
++        }
+         self.place();
+         let mut damage = std::mem::take(&mut self.previous);
+         self.document.damage(|rect| {
+@@ -415,7 +459,19 @@
+         for rect in &damage {
+             let rect = source.bounds().intersect(rect);
+             if rect.width != 0 && rect.height != 0 {
+-                c.blit(&source.frame(), rect, rect.x, rect.y)
++                // Both canvases own packed native XRGB. This is a 1:1
++                // opaque composite: avoid format dispatch for every pixel.
++                let src = source.pixels();
++                let sw = source.width() as usize;
++                let dw = c.width() as usize;
++                let x = rect.x as usize;
++                let y = rect.y as usize;
++                let w = rect.width as usize;
++                for row in y..y + rect.height as usize {
++                    let begin = row * sw + x;
++                    let dest = row * dw + x;
++                    c.pixels_mut()[dest..dest + w].copy_from_slice(&src[begin..begin + w]);
++                }
+             }
+         }
+         self.updates = damage;
+@@ -448,8 +504,17 @@
+             .filter(|r| r.width > 0 && r.height > 0)
+     }
+     pub fn canvas(&self) -> &Canvas {
+-        &self.canvas
+-    }
++        if self.canvas.width() == 0 {
++            self.document.canvas()
++        } else {
++            &self.canvas
++        }
++    }
 +    /// Shell accelerators must yield to the current page control.
 +    pub fn control_focused(&self) -> bool {
 +        self.focus.is_some()

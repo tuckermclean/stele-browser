@@ -1,12 +1,12 @@
 //! Copy Lodestone's composed pixels (including controls) into Stele's PNG and
 //! framebuffer surfaces. The document stays live while we scroll through it.
 use super::{CHROME_WINDOW_HEIGHT, DEFAULT_PNG_WIDTH, MAX_PNG_HEIGHT};
-use lodestone::{View, Viewport};
+use lodestone::View;
 use std::time::Instant;
 use stele::lodestone_host::open_opts;
 use stele::{
     backend::{chrome, raster},
-    surface::{Color, MemSurface, Surface},
+    surface::{Color, MemSurface},
 };
 
 pub(super) fn write_lodestone_png(
@@ -23,7 +23,7 @@ pub(super) fn write_lodestone_png(
     let full_page = viewport_height.is_none() && !chrome;
     let mut loaded = false;
     let mut counts = super::StatsCounts::default();
-    let surface = render(
+    let result = render(
         source,
         |source, width, height, no_bg| {
             stele::lodestone_host::open_with_source(source, width, height, no_bg, |bytes| {
@@ -50,17 +50,23 @@ pub(super) fn write_lodestone_png(
         fragment,
         stats,
         no_bg_images,
+        |view, width, height, top, rows| {
+            if chrome {
+                let image = capture_surface(view, width, height, top, rows, true)?;
+                std::fs::write(path, raster::encode_png(&image)).map_err(|e| e.to_string())
+            } else {
+                encode_document(view, width, height, path)
+            }
+        },
     );
     if stats {
         let missing = if loaded { stele::text::translit::missing_glyph_count() } else { 0 };
         eprintln!("{}", super::format_stats_line(counts, missing));
     }
-    let bytes = match surface {
-        Ok(surface) => raster::encode_png(&surface),
-        Err(_) if full_page && !loaded => super::blank_png(),
-        Err(e) => return Err(e),
-    };
-    std::fs::write(path, bytes).map_err(|e| e.to_string())
+    match result {
+        Err(_) if full_page && !loaded => std::fs::write(path, super::blank_png()).map_err(|e| e.to_string()),
+        other => other,
+    }
 }
 
 pub(super) fn render_fb_surface_opts(
@@ -77,10 +83,11 @@ pub(super) fn render_fb_surface_opts(
         None,
         false,
         no_bg_images,
+        |view, width, height, top, rows| capture_surface(view, width, height, top, rows, false),
     )
 }
 
-fn render(
+fn render<T>(
     source: &str,
     open: impl FnOnce(&str, u32, u32, bool) -> Result<View<'static>, String>,
     width: u32,
@@ -89,7 +96,8 @@ fn render(
     fragment: Option<&str>,
     stats: bool,
     no_bg_images: bool,
-) -> Result<MemSurface, String> {
+    capture: impl FnOnce(&mut View<'_>, u32, u32, u32, u32) -> Result<T, String>,
+) -> Result<T, String> {
     let started = Instant::now();
     let fixed = if chrome {
         Some(CHROME_WINDOW_HEIGHT)
@@ -115,11 +123,6 @@ fn render(
         .min(3840 * 2160 / width);
     let _guard = stele::lodestone_host::render_guard();
     let mut view = open(source, width, band, no_bg_images)?;
-    // A capture has no scrollbar gutter. Restore the full content width
-    // after View fitted its interactive bars; controls still composite.
-    view.document_mut()
-        .resize(Viewport::new(width, band))
-        .map_err(|e| e.to_string())?;
     view.draw().map_err(|e| e.to_string())?;
     let preview = started.elapsed();
     settle_images(&mut view)?;
@@ -135,28 +138,8 @@ fn render(
     // A framebuffer width comes from sysfs and can far exceed an ordinary
     // monitor. Retain the same peak output size as the largest PNG.
     let height = height.min(DEFAULT_PNG_WIDTH * MAX_PNG_HEIGHT / width);
-    let mut surface = MemSurface::new(width, height, Color::WHITE);
-    paint_bands(
-        &mut view,
-        &mut surface,
-        top,
-        if chrome { page_height } else { height },
-    )?;
-    if chrome {
-        chrome::draw(
-            &mut surface,
-            &layout,
-            &chrome::ChromeState {
-                url: view.document().base(),
-                edit: None,
-                status: "Done",
-                loading: false,
-                throbber_frame: 0,
-                can_go_back: false,
-                can_go_forward: false,
-            },
-        );
-    }
+    let rows = if chrome { page_height } else { height };
+    let result = capture(&mut view, width, height, top as u32, rows)?;
     if stats {
         let paint = started.elapsed();
         let bytes = view.document_mut().sample_memory();
@@ -171,7 +154,76 @@ fn render(
             paint.as_micros()
         );
     }
+    Ok(result)
+}
+
+// Only framebuffer and browser chrome need a random-access surface.
+fn capture_surface(
+    view: &mut View<'_>,
+    width: u32,
+    height: u32,
+    top: u32,
+    rows: u32,
+    chrome: bool,
+) -> Result<MemSurface, String> {
+    let mut surface = MemSurface::new(width, height, Color::WHITE);
+    paint_bands(view, width, rows, |y, row| {
+        surface.write_xrgb_row(top + y, row);
+        Ok(())
+    })?;
+    if chrome {
+        let layout = chrome::layout(width, height);
+        chrome::draw(
+            &mut surface,
+            &layout,
+            &chrome::ChromeState {
+                url: view.document().base(),
+                edit: None,
+                status: "Done",
+                loading: false,
+                throbber_frame: 0,
+                can_go_back: false,
+                can_go_forward: false,
+            },
+        );
+    }
     Ok(surface)
+}
+
+/// Match png 0.17's deterministic RGBA8/Sub/Fast row schedule. Retain only
+/// one filtered line and the compressed stream, never a page-sized RGBA copy.
+/// The image decoder already links the same fdeflate crate.
+fn encode_document(view: &mut View<'_>, width: u32, height: u32, path: &str) -> Result<(), String> {
+    let mut compressor = fdeflate::Compressor::new(Vec::new()).map_err(|e| e.to_string())?;
+    let mut line = vec![0u8; 1 + width as usize * 4];
+    line[0] = png::FilterType::Sub as u8;
+    paint_bands(view, width, height, |_, row| {
+        // Opaque Sub rows are zero except at color transitions. On a 486
+        // one word compare beats four channel subtractions on plain paper.
+        line[1..].fill(0);
+        line[4] = 255;
+        let mut left = 0;
+        for (dst, &pixel) in line[1..].chunks_exact_mut(4).zip(row) {
+            if pixel != left {
+                let [_, r, g, b] = pixel.to_be_bytes();
+                let [_, lr, lg, lb] = left.to_be_bytes();
+                dst[0] = r.wrapping_sub(lr);
+                dst[1] = g.wrapping_sub(lg);
+                dst[2] = b.wrapping_sub(lb);
+                left = pixel;
+            }
+        }
+        compressor.write_data(&line).map_err(|e| e.to_string())
+    })?;
+    let data = compressor.finish().map_err(|e| e.to_string())?;
+    // Do not duplicate the compressed page just to add its PNG framing.
+    let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
+    let mut encoder = png::Encoder::new(file, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
+    writer.write_chunk(png::chunk::IDAT, &data).map_err(|e| e.to_string())?;
+    writer.finish().map_err(|e| e.to_string())
 }
 
 // Scrolling exposes new fixed-size images that did not affect layout.
@@ -191,11 +243,11 @@ fn settle_images(view: &mut View<'_>) -> Result<(), String> {
 /// the bottom of the document.
 fn paint_bands(
     view: &mut View<'_>,
-    surface: &mut MemSurface,
-    top: i32,
+    width: u32,
     rows: u32,
+    mut emit: impl FnMut(u32, &[u32]) -> Result<(), String>,
 ) -> Result<(), String> {
-    let width = surface.size().0 as usize;
+    let width = width as usize;
     let (x, start) = view.document().offset();
     lodestone::projection::capture_origin(view, start);
     let mut copied = 0;
@@ -207,7 +259,9 @@ fn paint_bands(
             settle_images(view)?;
         }
         let skip = (target - view.document().offset().1) as usize;
-        let canvas = view.draw().map_err(|e| e.to_string())?;
+        // The preview and every subsequent scroll or decode have already
+        // published the completed frame, including any control overlays.
+        let canvas = view.canvas();
         let before = copied;
         for row in canvas
             .pixels()
@@ -215,14 +269,15 @@ fn paint_bands(
             .skip(skip)
             .take((rows - copied) as usize)
         {
-            for (x, pixel) in row.iter().enumerate() {
-                surface.put_pixel(x as i32, top + copied as i32, rgb(*pixel));
-            }
+            emit(copied, row)?;
             copied += 1;
         }
         if before == copied {
             break;
         }
+    }
+    if copied != rows {
+        return Err("page ended before the last capture band".into());
     }
     Ok(())
 }

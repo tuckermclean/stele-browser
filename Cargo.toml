@@ -24,6 +24,8 @@ lodestone = { git = "https://github.com/tuckermclean/lodestone", rev = "880260ab
 gif = "0.13"
 jpeg-decoder = { version = "0.3", default-features = false }
 png = "0.17"
+# Use the same locked PNG compressor a row at a time on tall captures.
+fdeflate = "0.3.7"
 # packet/shell-mouse: "event" adds rustix::event::poll (POSIX poll(2)) --
 # the shell's read loop needs to watch stdin AND (when connected) the gpm
 # UnixStream fd at once, which a single blocking stdin read can't do.

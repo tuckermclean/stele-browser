@@ -30,7 +30,7 @@
 #   ci/vendor.sh                      # vendor/ + vendor/cargo-config.toml
 #   STELE_BOOTSTRAP_AUDIT_TOOLS=1 ci/ensure-audit-tools.sh
 #   export RUSTFLAGS="-L /tmp/unwindshim -Zunstable-options -Cpanic=immediate-abort -Cforce-unwind-tables=no"
-#   export CFLAGS_i486_monolith_linux_musl="-fno-unwind-tables -fno-asynchronous-unwind-tables"
+#   export CFLAGS_i486_monolith_linux_musl="-fno-unwind-tables -fno-asynchronous-unwind-tables -Os -fomit-frame-pointer -fno-pic"
 #   RUSTC="$PWD/ci/rustc-unstable-options.sh" cargo auditable build --release \
 #     --offline --locked --config vendor/cargo-config.toml \
 #     --target targets/i486-monolith-linux-musl.json \

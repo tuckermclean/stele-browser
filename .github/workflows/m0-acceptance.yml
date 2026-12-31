@@ -222,7 +222,7 @@ jobs:
           export RUSTC="$PWD/ci/rustc-unstable-options.sh"
           # Lodestone compiles its bundled C sources for the same target.
           export CC_i486_monolith_linux_musl="${CROSS_COMPILE}gcc"
-          export CFLAGS_i486_monolith_linux_musl="-fno-unwind-tables -fno-asynchronous-unwind-tables"
+          export CFLAGS_i486_monolith_linux_musl="-fno-unwind-tables -fno-asynchronous-unwind-tables -Os -fomit-frame-pointer -fno-pic"
           export AR_i486_monolith_linux_musl="${CROSS_COMPILE}ar"
           cargo build --release --offline --locked \
             --config vendor/cargo-config.toml \

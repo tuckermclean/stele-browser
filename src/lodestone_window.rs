@@ -360,7 +360,18 @@ impl Shell {
         self.open(Request::get(target.current().clone()), visit)
     }
 
-    fn present(&mut self, window: WindowId) -> Result<(), Box<dyn std::error::Error>> {
+    // The shell only needs the composed window. Keep its storage across
+    // paints and drop the incoming page as soon as its opaque rows land.
+    fn install_page(&mut self, page: Canvas) {
+        let area = chrome::layout(self.width, self.height).viewport;
+        let frame = self.frame.get_or_insert_with(|| Canvas::new(self.width, self.height));
+        let start = area.y as usize * self.width as usize;
+        let len = area.h as usize * self.width as usize;
+        // The receiver checks the current viewport dimensions before commit.
+        frame.pixels_mut()[start..start + len].copy_from_slice(&page.pixels()[..len]);
+    }
+
+    fn present(&mut self, window: WindowId, page_changed: bool) -> Result<(), Box<dyn std::error::Error>> {
         // Draw both strips together. Keep the page in native XRGB throughout.
         let layout = chrome::layout(self.width, self.height);
         let bars = chrome::layout(self.width, layout.top.h + layout.status.h);
@@ -373,12 +384,18 @@ impl Shell {
         );
         let mut strip = MemSurface::new(self.width, bars.top.h + bars.status.h, Color::WHITE);
         chrome::draw(&mut strip, &bars, &state);
-        let mut frame = Canvas::new(self.width, self.height);
-        frame.fill(0xffffff);
-        if let Some(page) = &self.frame {
-            let content = page.frame();
-            frame.blit(&content, content.bounds(), 0, layout.viewport.y);
-        }
+        // Until the first committed document or during a resize, present
+        // white paper. The address editor can then update only its strips.
+        let blank_view = self.frame.is_none();
+        let mut blank;
+        let frame = match &mut self.frame {
+            Some(canvas) => canvas,
+            None => {
+                blank = Canvas::new(self.width, self.height);
+                blank.fill(0xffffff);
+                &mut blank
+            }
+        };
         let bars_frame =
             protolith::Frame::rgba8(strip.bytes(), self.width, bars.top.h + bars.status.h)?;
         for (src, dest) in [(bars.top, layout.top), (bars.status, layout.status)] {
@@ -389,7 +406,16 @@ impl Shell {
                 dest.y,
             );
         }
-        self.conn.present(window, &frame.frame())?;
+        if page_changed || blank_view {
+            self.conn.present(window, &frame.frame())?;
+        } else {
+            for bar in [layout.top, layout.status] {
+                if bar.h != 0 {
+                    let area = protolith::Rect::new(bar.x, bar.y, bar.w, bar.h);
+                    self.conn.present_rect(window, &frame.frame(), area)?;
+                }
+            }
+        }
         Ok(())
     }
 }
@@ -441,7 +467,7 @@ pub(super) fn run(
         Request::get(shell.history.current().clone()),
         Visit::Initial,
     )?;
-    shell.present(window)?;
+    shell.present(window, true)?;
     loop {
         let mut event = shell.conn.wait_event()?;
         let layout = chrome::layout(shell.width, shell.height);
@@ -475,7 +501,7 @@ pub(super) fn run(
                         shell.commit(url);
                         frame = true;
                         shell.offset = offset;
-                        shell.frame = Some(canvas);
+                        shell.install_page(canvas);
                         shell.loading = more;
                         shell.status = if more { "Loading images..." } else { "Done" }.into();
                     }
@@ -495,6 +521,7 @@ pub(super) fn run(
                 let Some((width, height)) = resize(&event) else {
                     continue;
                 };
+                shell.frame = None;
                 shell.width = width;
                 shell.height = height;
                 shell.send(Command::Resize(shell.size()))?;
@@ -546,7 +573,7 @@ pub(super) fn run(
             }
             _ => continue,
         }
-        shell.present(window)?;
+        shell.present(window, frame)?;
         if shell.stats && frame {
             let elapsed = shell.started.elapsed().as_micros();
             let preview = *shell.first_us.get_or_insert(elapsed);

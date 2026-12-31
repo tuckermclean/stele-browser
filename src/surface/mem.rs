@@ -25,6 +25,16 @@ pub struct MemSurface {
 impl MemSurface {
     /// A new surface filled with `bg`.
     pub fn new(width: u32, height: u32, bg: Color) -> Self {
+        // Solid white is the initial paper for captures and chrome. On
+        // an opaque white surface every channel has the same byte value.
+        if bg == Color::WHITE {
+            return Self {
+                width,
+                height,
+                pixels: vec![255; width as usize * height as usize * 4],
+                clip: None,
+            };
+        }
         let mut s = MemSurface {
             width,
             height,
@@ -36,6 +46,20 @@ impl MemSurface {
             bg,
         );
         s
+    }
+
+    /// Replace a complete, unclipped row with opaque native XRGB pixels.
+    /// This operation is for importing a composed frame, before chrome paint.
+    pub fn write_xrgb_row(&mut self, y: u32, row: &[u32]) {
+        let width = self.width as usize;
+        if y >= self.height || row.len() != width {
+            return;
+        }
+        let offset = y as usize * width * 4;
+        for (dst, pixel) in self.pixels[offset..offset + width * 4].chunks_exact_mut(4).zip(row) {
+            let [_, r, g, b] = pixel.to_be_bytes();
+            dst.copy_from_slice(&[r, g, b, 255]);
+        }
     }
 
     /// The raw RGBA8 bytes (for encoding a golden PNG).
