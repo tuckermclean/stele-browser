@@ -157,7 +157,83 @@
          let a = if url.scheme() == "data" {
 --- a/src/ui.rs
 +++ b/src/ui.rs
-@@ -327,6 +327,11 @@
+@@ -90,7 +90,7 @@
+     Field(TextField, bool),
+     Submit(Button, String),
+     Check(Toggle),
+-    Choices(List, Vec<Ptr>),
++    Choices(List, Vec<Ptr>, bool),
+ }
+ struct Control {
+     node: Ptr,
+@@ -121,7 +121,10 @@
+                 }
+                 let mut items: (List, Vec<Ptr>) = (List::new(zero, 18), Vec::new());
+                 ffi::lode_options(node, receive, (&mut items as *mut (List, Vec<Ptr>)).cast());
+-                Native::Choices(items.0, items.1)
++                let multiple = !ffi::lode_attr(node, b"multiple\0".as_ptr().cast()).is_null();
++                let size = string(ffi::lode_attr(node, b"size\0".as_ptr().cast()));
++                let single = !multiple && size.trim().parse::<u32>().unwrap_or(1) <= 1;
++                Native::Choices(items.0, items.1, single)
+             }
+             _ => return None,
+         };
+@@ -132,7 +135,7 @@
+             Native::Field(w, _) => w.rect(),
+             Native::Submit(w, _) => w.rect(),
+             Native::Check(w) => w.rect(),
+-            Native::Choices(w, _) => w.rect(),
++            Native::Choices(w, _, _) => w.rect(),
+         }
+     }
+     fn place(&mut self, rect: Rect) {
+@@ -140,7 +143,17 @@
+             Native::Field(w, _) => w.set_rect(rect),
+             Native::Submit(w, _) => w.set_rect(rect),
+             Native::Check(w) => w.set_rect(rect),
+-            Native::Choices(w, _) => {
++            Native::Choices(w, _, single) => {
++                // List draws partial rows too. A closed select has one row
++                // covering the whole control, including its hit target.
++                if *single && w.row_height() != rect.height.max(1) {
++                    let mut row = List::new(rect, rect.height);
++                    let selected = w.selected();
++                    row.items = std::mem::take(&mut w.items);
++                    row.select(selected);
++                    row.set_focused(w.is_focused());
++                    *w = row;
++                }
+                 w.set_rect(rect);
+                 if let Some(i) = w.selected() {
+                     w.set_top(i)
+@@ -153,7 +166,7 @@
+             Native::Field(w, _) => w.set_focused(on),
+             Native::Submit(w, _) => w.set_focused(on),
+             Native::Check(w) => w.set_focused(on),
+-            Native::Choices(w, _) => w.set_focused(on),
++            Native::Choices(w, _, _) => w.set_focused(on),
+         }
+     }
+     fn draw(&mut self, c: &mut Canvas, style: &Style) {
+@@ -170,7 +183,7 @@
+             ),
+             Native::Submit(w, label) => w.draw(c, &FONT, label, style),
+             Native::Check(w) => w.draw(c, &FONT, "", style),
+-            Native::Choices(w, _) => w.draw(c, &FONT, style),
++            Native::Choices(w, _, _) => w.draw(c, &FONT, style),
+         }
+         c.reset_clip();
+     }
+@@ -186,7 +199,7 @@
+                 response
+             }
+             Native::Submit(w, _) => w.handle(event),
+-            Native::Choices(w, items) => {
++            Native::Choices(w, items, _) => {
+                 let old = w.selected();
+                 let result = w.handle(event);
+                 if old != w.selected() {
+@@ -327,6 +340,11 @@
              zoom: self.document.viewport().zoom,
          };
          vp.validate()?;
@@ -169,7 +245,7 @@
          self.canvas = Canvas::new(width, height);
          self.previous.clear();
          self.updates.clear();
-@@ -334,12 +339,15 @@
+@@ -334,12 +352,15 @@
      }
      fn fit(&mut self) -> Result<()> {
          let (w, h) = (self.canvas.width(), self.canvas.height());
@@ -191,7 +267,7 @@
          for _ in 0..3 {
              self.document.resize(size)?;
              let (x, y) = self.document.scroll_limit();
-@@ -450,6 +458,11 @@
+@@ -450,6 +471,11 @@
      pub fn canvas(&self) -> &Canvas {
          &self.canvas
      }
