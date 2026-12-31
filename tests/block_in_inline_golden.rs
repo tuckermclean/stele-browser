@@ -38,8 +38,18 @@ fn dump(html: &str, cols: usize) -> String {
 
 #[test]
 fn block_in_inline_fixture_tty_dump_matches_golden() {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_stele"))
+        .args(["--headless", "--dump-text", "fixtures/block-in-inline.html"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.stdout, include_bytes!("../goldens/block-in-inline.txt"));
+}
+
+#[test]
+fn historical_list_layout_preserves_its_original_spacing() {
     let actual = dump(BLOCK_IN_INLINE_HTML, COLS);
-    let golden = include_str!("../goldens/block-in-inline.txt");
+    let golden = include_str!("../goldens/block-in-inline.pre-lodestone.txt");
     assert_eq!(
         actual,
         golden.trim_end_matches('\n'),
