@@ -227,3 +227,48 @@ fn explicit_color_scheme_sets_both_root_attributes_before_cascade() {
     assert_eq!(light, [0xab, 0xcd, 0xef, 255]);
     assert_eq!(dark, [0x12, 0x34, 0x56, 255]);
 }
+
+#[test]
+fn full_page_capture_paints_inline_and_floated_images_below_the_first_band() {
+    let output = std::env::temp_dir().join(format!("stele-r11-images-{}.png", std::process::id()));
+    let result = Command::new(env!("CARGO_BIN_EXE_stele"))
+        .args(["--headless", "--dump-png", "fixtures/kitchen-sink.html"])
+        .arg(&output)
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    let mut reader = png::Decoder::new(fs::File::open(&output).unwrap()).read_info().unwrap();
+    let mut bytes = vec![0; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut bytes).unwrap();
+    fs::remove_file(output).unwrap();
+    assert_eq!(info.color_type, png::ColorType::Rgba);
+    let lower = &bytes[600 * info.width as usize * 4..info.buffer_size()];
+    let count = |rgba: [u8; 4]| lower.chunks_exact(4).filter(|p| *p == rgba).count();
+    assert_eq!(
+        (count([30, 60, 220, 255]), count([220, 30, 30, 255])),
+        (16 * 16, 48 * 48),
+        "expected the author's blue GIF and red PNG in the lower bands"
+    );
+}
+
+#[test]
+fn collapsed_table_spans_share_one_terminal_border() {
+    let result = Command::new(env!("CARGO_BIN_EXE_stele"))
+        .args(["--headless", "--dump-text", "fixtures/kitchen-sink.html"])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    let text = String::from_utf8(result.stdout).unwrap();
+    let table: Vec<_> = text.lines().skip_while(|line| !line.contains("Item") || !line.contains("Qty"))
+        .take_while(|line| line.starts_with(['┌', '│', '└']))
+        .collect();
+    assert_eq!(table.len(), 7, "{table:?}");
+    for line in table {
+        let mut previous_edge = false;
+        for c in line.chars() {
+            let edge = matches!(c, '┌' | '┐' | '└' | '┘' | '│' | '┼' | '┤' | '├');
+            assert!(!(edge && previous_edge), "duplicate collapsed border: {line}");
+            previous_edge = edge;
+        }
+    }
+}
