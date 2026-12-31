@@ -90,12 +90,7 @@ fn render(
         .map_err(|e| e.to_string())?;
     view.draw().map_err(|e| e.to_string())?;
     let preview = started.elapsed();
-    // Damage spans describe only the latest paint. Composite each image
-    // before the next paint replaces the spans, otherwise earlier decoded
-    // images keep their preview placeholders in the capture.
-    while view.document_mut().load_next_image().map_err(|e| e.to_string())? {
-        view.draw().map_err(|e| e.to_string())?;
-    }
+    settle_images(&mut view)?;
     if viewport_height.is_some() {
         if let Some(id) = fragment {
             view.document_mut().fragment(id);
@@ -142,6 +137,18 @@ fn render(
     Ok(surface)
 }
 
+// Scrolling exposes new fixed-size images that did not affect layout.
+// Drain their requests before copying pixels from each newly visible band.
+fn settle_images(view: &mut View<'_>) -> Result<(), String> {
+    // Damage spans describe only the latest paint. Composite each image
+    // before the next paint replaces the spans, otherwise earlier decoded
+    // images keep their preview placeholders in the capture.
+    while view.document_mut().load_next_image().map_err(|e| e.to_string())? {
+        view.draw().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 /// The final scroll position is clamped to the document's bottom. In that
 /// band skip the rows that overlap the previous one rather than duplicating
 /// the bottom of the document.
@@ -157,6 +164,10 @@ fn paint_bands(
     while copied < rows {
         let target = start.saturating_add(copied as i32);
         view.document_mut().scroll_to(x, target);
+        if copied > 0 || start != 0 {
+            view.draw().map_err(|e| e.to_string())?;
+            settle_images(view)?;
+        }
         let skip = (target - view.document().offset().1) as usize;
         let canvas = view.draw().map_err(|e| e.to_string())?;
         let before = copied;
