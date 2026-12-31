@@ -179,3 +179,51 @@ fn button_captions_honor_author_labels_and_submit_defaults() {
     assert!(empty == explicit_empty, "a plain button has no default caption");
     assert!(submit == explicit_submit, "a form submit input defaults to Submit");
 }
+
+#[test]
+fn explicit_color_scheme_sets_both_root_attributes_before_cascade() {
+    let dir = std::env::temp_dir().join(format!("stele-r11-scheme-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("scheme.html");
+    let output = dir.join("scheme.png");
+    let render = |attributes: &str, flags: &[&str]| {
+        let html = format!(
+            r#"<!doctype html><html {attributes}><head><style>
+            body {{ margin: 0 }}
+            main {{ width: 80px; height: 80px; background: #ffffff }}
+            html[data-theme="author"][data-mode="author"] main {{ background: #338844 }}
+            html[data-theme="light"][data-mode="light"] main {{ background: #abcdef }}
+            html[data-theme="dark"][data-mode="dark"] main {{ background: #123456 }}
+            </style></head><body><main></main></body></html>"#
+        );
+        fs::write(&source, html).unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_stele"))
+            .arg("--headless")
+            .args(flags)
+            .arg("--dump-png")
+            .arg(&source)
+            .arg(&output)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        let mut reader = png::Decoder::new(fs::File::open(&output).unwrap()).read_info().unwrap();
+        let mut bytes = vec![0; reader.output_buffer_size()];
+        let info = reader.next_frame(&mut bytes).unwrap();
+        assert_eq!(info.color_type, png::ColorType::Rgba);
+        assert!(info.width > 40 && info.height > 40);
+        let offset = (40 * info.width as usize + 40) * 4;
+        fs::remove_file(&output).unwrap();
+        <[u8; 4]>::try_from(&bytes[offset..offset + 4]).unwrap()
+    };
+    let author = "data-theme='author' data-mode='author'";
+    let default = render("", &[]);
+    let preserved = render(author, &[]);
+    let light = render(author, &["--color-scheme", "light"]);
+    let dark = render(author, &["--color-scheme", "dark"]);
+    fs::remove_file(source).unwrap();
+    fs::remove_dir(dir).unwrap();
+    assert_eq!(default, [255, 255, 255, 255]);
+    assert_eq!(preserved, [0x33, 0x88, 0x44, 255]);
+    assert_eq!(light, [0xab, 0xcd, 0xef, 255]);
+    assert_eq!(dark, [0x12, 0x34, 0x56, 255]);
+}
