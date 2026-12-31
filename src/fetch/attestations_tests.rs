@@ -120,3 +120,42 @@ fn every_dep_license_block_index_is_in_range() {
         );
     }
 }
+
+#[test]
+fn lodestone_runtime_and_webp_decoder_licenses_are_credited() {
+    // Walked the normal dependency edges from Stele. The renderer brings
+    // image-webp, which in turn links byteorder-lite and quick-error.
+    for (name, version, license) in [
+        ("lodestone", "0.1.0", "GPL-3.0-or-later"),
+        ("image-webp", "0.2.4", "MIT"),
+        ("byteorder-lite", "0.1.0", "MIT"),
+        ("quick-error", "2.0.1", "MIT"),
+    ] {
+        let entry = find(name);
+        assert_eq!(entry.version, version, "{name}");
+        assert_eq!(entry.spdx, license, "{name}");
+        let text = LICENSE_BLOCKS[entry.license_block];
+        let grant = if name == "lodestone" {
+            "GNU GENERAL PUBLIC LICENSE"
+        } else {
+            "Permission is hereby granted"
+        };
+        assert!(text.contains(grant), "missing licence text for {name}");
+    }
+}
+
+#[test]
+fn protolith_page_fonts_include_the_adobe_and_dec_notice() {
+    // Protolith points license-file at tools/page-fonts/NOTICE, which
+    // covers the page-sans and page-serif strikes as well as its own code.
+    let notice = LICENSE_BLOCKS[find("protolith").license_block];
+    for clause in [
+        "Copyright 1984-1989, 1994 Adobe Systems Incorporated.",
+        "Copyright 1988, 1994 Digital Equipment Corporation.",
+        "Permission to use, copy, modify, distribute and sell this software",
+        "Helvetica is a trademark of Linotype-Hell AG and/or its subsidiaries.",
+        "Times is a trademark of Linotype-Hell AG and/or its subsidiaries.",
+    ] {
+        assert!(notice.contains(clause), "missing page-font notice: {clause}");
+    }
+}
