@@ -1,0 +1,459 @@
+//! R11 exercises the real Stele executable with the single default Lodestone host.
+use std::fs;
+use std::process::Command;
+
+#[test]
+fn default_viewport_uses_lodestone_and_reports_paint_on_stderr() {
+    let dir = std::env::temp_dir().join(format!("stele-r11-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("page.html");
+    let output = dir.join("page.png");
+    fs::write(&source, "<!doctype html><style>body{margin:0}main{background:#123456;width:120px;height:96px}</style><main></main>").unwrap();
+    let render = || {
+        Command::new(env!("CARGO_BIN_EXE_stele"))
+            .env_remove("STELE_LODESTONE")
+            .args([
+                "--headless",
+                "--stats",
+                "--dump-png",
+                "--viewport-height",
+                "240",
+            ])
+            .arg(&source)
+            .arg(&output)
+            .output()
+            .unwrap()
+    };
+    let result = render();
+    let report = String::from_utf8_lossy(&result.stderr);
+    assert!(result.stdout.is_empty());
+    assert!(result.status.success(), "{report}");
+    let line = report
+        .lines()
+        .find(|s| s.starts_with("lodestone page=1 "))
+        .expect("missing per-page Lodestone counters");
+    let micros = |name: &str| {
+        line.split_whitespace()
+            .find_map(|field| field.strip_prefix(name))
+            .unwrap()
+            .parse::<u64>()
+            .unwrap()
+    };
+    assert!(micros("preview_us=") <= micros("paint_us="));
+    let mut decoder = png::Decoder::new(fs::File::open(&output).unwrap())
+        .read_info()
+        .unwrap();
+    let mut bytes = vec![0; decoder.output_buffer_size()];
+    let info = decoder.next_frame(&mut bytes).unwrap();
+    assert_eq!((info.width, info.height), (800, 240));
+    assert_eq!(info.color_type, png::ColorType::Rgba);
+    let pixel = |x: usize, y: usize| &bytes[(y * 800 + x) * 4..][..4];
+    assert_eq!(pixel(50, 50), &[0x12, 0x34, 0x56, 255]);
+    assert_ne!(pixel(150, 50), pixel(50, 50));
+    fs::remove_file(&output).unwrap();
+    fs::remove_file(&source).unwrap();
+    assert!(!render().status.success(), "missing document must fail");
+    assert!(!output.exists());
+    fs::remove_dir(dir).unwrap();
+}
+
+mod host {
+    use lodestone::Submission;
+    use stele::fetch::Method;
+    use stele::lodestone_host::{follow, open, submit};
+
+    #[test]
+    fn links_and_forms_are_stele_requests() {
+        let base = "https://example.org/dir/index.html";
+        assert_eq!(
+            follow(base, "next").unwrap().url.as_str(),
+            "https://example.org/dir/next"
+        );
+        assert!(follow(base, "file:///etc/passwd").is_err());
+        assert!(follow(base, "javascript:alert(0)").is_err());
+        let form = |post| Submission {
+            post,
+            action: "find?old=1".into(),
+            encoded: b"q=word+pair".to_vec(),
+        };
+        let get = submit(base, form(false)).unwrap();
+        assert_eq!(get.method, Method::Get);
+        assert_eq!(get.url.as_str(), "https://example.org/dir/find?q=word+pair");
+        assert!(get.body.is_empty());
+        let post = submit(base, form(true)).unwrap();
+        assert_eq!(post.method, Method::Post);
+        assert_eq!(post.url.as_str(), "https://example.org/dir/find?old=1");
+        assert_eq!(post.body, b"q=word+pair");
+        assert!(post
+            .headers
+            .iter()
+            .any(|(k, v)| k.eq_ignore_ascii_case("content-type")
+                && v == "application/x-www-form-urlencoded"));
+        assert!(submit("file:///tmp/test.html", form(true)).is_err());
+    }
+
+    #[test]
+    fn form_queries_precede_the_destination_fragment() {
+        let base = "https://example.org/dir/index.html";
+        let request = |action: &str, post, data: &[u8]| {
+            submit(base, Submission {
+                action: action.into(),
+                post,
+                encoded: data.to_vec(),
+            })
+            .unwrap()
+        };
+        let get = request("find#top", false, b"q=word+pair");
+        let empty = request("find?old=1#top", false, b"");
+        let post = request("find?old=1#top", true, b"q=word+pair");
+        assert_eq!(post.method, Method::Post);
+        assert_eq!(post.url.as_str(), "https://example.org/dir/find?old=1#top");
+        assert_eq!(post.body, b"q=word+pair");
+        assert_eq!(get.method, Method::Get);
+        assert!(get.body.is_empty() && empty.body.is_empty());
+        assert_eq!(
+            (get.url.as_str(), empty.url.as_str()),
+            ("https://example.org/dir/find?q=word+pair#top", "https://example.org/dir/find#top")
+        );
+    }
+
+    #[test]
+    fn redirect_replaces_only_the_current_history_destination() {
+        use stele::browser::History;
+        use stele::fetch::Url;
+
+        let first = Url::new("https://example.org/first");
+        let final_url = Url::new("https://example.org/final");
+        let last = Url::new("https://example.org/last");
+        let mut history = History::new(first.clone());
+        history.navigate(Url::new("https://example.org/redirect"));
+        history.navigate(last.clone());
+        assert!(history.back());
+        history.replace_current(final_url.clone());
+        assert_eq!(history.current(), &final_url);
+        assert!(history.back());
+        assert_eq!(history.current(), &first);
+        assert!(!history.back(), "the redirect must not add an entry");
+        assert!(history.forward());
+        assert_eq!(history.current(), &final_url);
+        assert!(history.forward(), "a redirect must preserve forward history");
+        assert_eq!(history.current(), &last);
+        assert!(!history.forward());
+    }
+
+    #[test]
+    fn redirects_set_the_asset_base_and_missing_images_are_recoverable() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        use std::thread;
+        use std::time::{Duration, Instant};
+
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", server.local_addr().unwrap());
+        server.set_nonblocking(true).unwrap();
+        let requests = thread::spawn(move || {
+            let mut paths = Vec::new();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while paths.len() < 4 && Instant::now() < deadline {
+                let (mut peer, _) = match server.accept() {
+                    Ok(pair) => pair,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                        continue;
+                    }
+                    Err(e) => panic!("fixture server: {e}"),
+                };
+                peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                let mut input = BufReader::new(&peer);
+                let mut request = String::new();
+                input.read_line(&mut request).unwrap();
+                let path = request.split_whitespace().nth(1).unwrap().to_string();
+                for line in input.lines() {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                let (status, headers, body) = match path.as_str() {
+                    "/start" => ("302 Found", "Location: /dir/page.html", ""),
+                    "/dir/page.html" => ("200 OK", "Content-Type: text/html", "<!doctype html><link rel=stylesheet href='theme.css'><body><main></main><img src=absent.png>"),
+                    "/dir/theme.css" => ("200 OK", "Content-Type: text/css", "body{margin:0}main{background:#123456;width:120px;height:96px}"),
+                    _ => ("404 Not Found", "Content-Type: text/plain", "gone"),
+                };
+                paths.push(path);
+                write!(peer, "HTTP/1.1 {status}\r\n{headers}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+            paths
+        });
+        let mut page = open(&format!("{origin}/start"), 320, 240).unwrap();
+        assert_eq!(page.document().base(), format!("{origin}/dir/page.html"));
+        page.finish_loading().unwrap();
+        assert_eq!(page.draw().unwrap().get(50, 50), Some(0x123456));
+        let paths = requests.join().unwrap();
+        assert_eq!(&paths[..2], &["/start", "/dir/page.html"]);
+        assert!(paths.contains(&"/dir/theme.css".to_string()), "{paths:?}");
+        assert!(paths.contains(&"/dir/absent.png".to_string()), "{paths:?}");
+    }
+}
+
+#[test]
+fn button_captions_honor_author_labels_and_submit_defaults() {
+    let dir = std::env::temp_dir().join(format!("stele-r11-buttons-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("buttons.html");
+    let output = dir.join("buttons.png");
+    let render = |control: &str| {
+        fs::write(&source, format!("<!doctype html><body>{control}</body>")).unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_stele"))
+            .args(["--headless", "--dump-png"])
+            .arg(&source)
+            .arg(&output)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        let bytes = fs::read(&output).unwrap();
+        fs::remove_file(&output).unwrap();
+        bytes
+    };
+    let aria = render("<button type=button aria-label=Theme></button>");
+    let text = render("<button type=button>Theme</button>");
+    let other = render("<button type=button>Light</button>");
+    let empty = render("<input type=button>");
+    let explicit_empty = render("<input type=button value=''>");
+    let submit = render("<form><input type=submit></form>");
+    let explicit_submit = render("<form><input type=submit value=Submit></form>");
+    fs::remove_file(source).unwrap();
+    fs::remove_dir(dir).unwrap();
+    assert!(text != other, "distinct five-letter labels must paint different pixels");
+    assert!(aria == text, "aria-label must supply the empty button's caption");
+    assert!(empty == explicit_empty, "a plain button has no default caption");
+    assert!(submit == explicit_submit, "a form submit input defaults to Submit");
+}
+
+#[test]
+fn explicit_color_scheme_sets_both_root_attributes_before_cascade() {
+    let dir = std::env::temp_dir().join(format!("stele-r11-scheme-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("scheme.html");
+    let output = dir.join("scheme.png");
+    let render = |attributes: &str, flags: &[&str]| {
+        let html = format!(
+            r#"<!doctype html><html {attributes}><head><style>
+            body {{ margin: 0 }}
+            main {{ width: 80px; height: 80px; background: #ffffff }}
+            html[data-theme="author"][data-mode="author"] main {{ background: #338844 }}
+            html[data-theme="light"][data-mode="light"] main {{ background: #abcdef }}
+            html[data-theme="dark"][data-mode="dark"] main {{ background: #123456 }}
+            </style></head><body><main></main></body></html>"#
+        );
+        fs::write(&source, html).unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_stele"))
+            .arg("--headless")
+            .args(flags)
+            .arg("--dump-png")
+            .arg(&source)
+            .arg(&output)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        let mut reader = png::Decoder::new(fs::File::open(&output).unwrap()).read_info().unwrap();
+        let mut bytes = vec![0; reader.output_buffer_size()];
+        let info = reader.next_frame(&mut bytes).unwrap();
+        assert_eq!(info.color_type, png::ColorType::Rgba);
+        assert!(info.width > 40 && info.height > 40);
+        let offset = (40 * info.width as usize + 40) * 4;
+        fs::remove_file(&output).unwrap();
+        <[u8; 4]>::try_from(&bytes[offset..offset + 4]).unwrap()
+    };
+    let author = "data-theme='author' data-mode='author'";
+    let default = render("", &[]);
+    let preserved = render(author, &[]);
+    let light = render(author, &["--color-scheme", "light"]);
+    let dark = render(author, &["--color-scheme", "dark"]);
+    fs::remove_file(source).unwrap();
+    fs::remove_dir(dir).unwrap();
+    assert_eq!(default, [255, 255, 255, 255]);
+    assert_eq!(preserved, [0x33, 0x88, 0x44, 255]);
+    assert_eq!(light, [0xab, 0xcd, 0xef, 255]);
+    assert_eq!(dark, [0x12, 0x34, 0x56, 255]);
+}
+
+#[test]
+fn full_page_capture_paints_inline_and_floated_images_below_the_first_band() {
+    let output = std::env::temp_dir().join(format!("stele-r11-images-{}.png", std::process::id()));
+    let result = Command::new(env!("CARGO_BIN_EXE_stele"))
+        .args(["--headless", "--dump-png", "fixtures/kitchen-sink.html"])
+        .arg(&output)
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    let mut reader = png::Decoder::new(fs::File::open(&output).unwrap()).read_info().unwrap();
+    let mut bytes = vec![0; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut bytes).unwrap();
+    fs::remove_file(output).unwrap();
+    assert_eq!(info.color_type, png::ColorType::Rgba);
+    let lower = &bytes[600 * info.width as usize * 4..info.buffer_size()];
+    let count = |rgba: [u8; 4]| lower.chunks_exact(4).filter(|p| *p == rgba).count();
+    assert_eq!(
+        (count([30, 60, 220, 255]), count([220, 30, 30, 255])),
+        (16 * 16, 48 * 48),
+        "expected the author's blue GIF and red PNG in the lower bands"
+    );
+}
+
+#[test]
+fn collapsed_table_spans_share_one_terminal_border() {
+    let result = Command::new(env!("CARGO_BIN_EXE_stele"))
+        .args(["--headless", "--dump-text", "fixtures/kitchen-sink.html"])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    let text = String::from_utf8(result.stdout).unwrap();
+    let table: Vec<_> = text.lines().skip_while(|line| !line.contains("Item") || !line.contains("Qty"))
+        .take_while(|line| line.starts_with(['┌', '│', '└']))
+        .collect();
+    assert_eq!(table.len(), 7, "{table:?}");
+    for line in table {
+        let mut previous_edge = false;
+        for c in line.chars() {
+            let edge = matches!(c, '┌' | '┐' | '└' | '┘' | '│' | '┼' | '┤' | '├');
+            assert!(!(edge && previous_edge), "duplicate collapsed border: {line}");
+            previous_edge = edge;
+        }
+    }
+}
+
+#[test]
+fn single_row_select_paints_only_the_selected_option() {
+    let dir = std::env::temp_dir().join(format!("stele-r11-select-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("select.html");
+    let output = dir.join("select.png");
+    let render = |chosen: &str, following: &str| {
+        let html = format!(
+            "<!doctype html><form><select><option>Red</option>\
+             <option selected>{chosen}</option><option>{following}</option></select></form>"
+        );
+        fs::write(&source, html).unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_stele"))
+            .args(["--headless", "--dump-png"])
+            .arg(&source)
+            .arg(&output)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        let mut reader = png::Decoder::new(fs::File::open(&output).unwrap()).read_info().unwrap();
+        let mut bytes = vec![0; reader.output_buffer_size()];
+        let info = reader.next_frame(&mut bytes).unwrap();
+        bytes.truncate(info.buffer_size());
+        fs::remove_file(&output).unwrap();
+        (info.width, info.height, bytes)
+    };
+    let green = render("Green", "Blue");
+    let changed_hidden = render("Green", "Gold");
+    let changed_selected = render("Amber", "Blue");
+    fs::remove_file(source).unwrap();
+    fs::remove_dir(dir).unwrap();
+    assert!(green != changed_selected, "the selected option must be visible");
+    assert!(green == changed_hidden, "a closed single-row select leaked the next option");
+}
+
+#[test]
+fn png_stats_report_css_counts_and_lodestone_timings_on_stderr() {
+    let dir = std::env::temp_dir().join(format!("stele-r11-png-stats-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("stats.html");
+    let output = dir.join("stats.png");
+    fs::write(
+        &source,
+        "<!doctype html><style>p { unknown-one: 1; color: red; unknown-two: 2; } @import url(unused.css);</style><p>hi</p>",
+    )
+    .unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_stele"))
+        .args(["--headless", "--dump-png"])
+        .arg(&source)
+        .arg(&output)
+        .arg("--stats")
+        .output()
+        .unwrap();
+    let report = String::from_utf8_lossy(&result.stderr);
+    assert!(result.status.success(), "{report}");
+    assert!(result.stdout.is_empty());
+    assert!(fs::read(&output).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"));
+    fs::remove_file(source).unwrap();
+    fs::remove_file(output).unwrap();
+    fs::remove_dir(dir).unwrap();
+    assert!(report.lines().any(|line| line.starts_with("lodestone page=1 ")
+        && line.contains("preview_us=") && line.contains("paint_us=")), "{report}");
+    assert!(report.lines().any(|line| line ==
+        "stele --stats: 2 ignored declarations, 1 ignored at-rule, 0 media blocks, 0 missing glyphs"
+    ), "{report}");
+}
+
+#[test]
+fn headless_png_falls_back_to_white_for_unavailable_pages_but_reports_write_failures() {
+    let dir = std::env::temp_dir().join(format!("stele-r11-fallback-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let output = dir.join("fallback.png");
+    let render = |source: &str, destination: &std::path::Path| {
+        Command::new(env!("CARGO_BIN_EXE_stele"))
+            .args(["--headless", "--dump-png", source])
+            .arg(destination)
+            .arg("--stats")
+            .output()
+            .unwrap()
+    };
+    let absent = dir.join("missing.html");
+    for source in [absent.to_str().unwrap(), "ftp://example.invalid/page", "fixtures/frames.html"] {
+        let result = render(source, &output);
+        let report = String::from_utf8_lossy(&result.stderr);
+        assert!(result.status.success(), "{source}: {report}");
+        assert!(result.stdout.is_empty());
+        assert!(report.lines().any(|line| line ==
+            "stele --stats: 0 ignored declarations, 0 ignored at-rules, 0 media blocks, 0 missing glyphs"),
+            "{source}: {report}");
+        let mut reader = png::Decoder::new(fs::File::open(&output).unwrap()).read_info().unwrap();
+        let mut bytes = vec![0; reader.output_buffer_size()];
+        let info = reader.next_frame(&mut bytes).unwrap();
+        assert_eq!((info.width, info.height), (1, 1), "{source}");
+        assert_eq!(info.color_type, png::ColorType::Rgba);
+        assert_eq!(&bytes[..info.buffer_size()], &[255, 255, 255, 255], "{source}");
+        fs::remove_file(&output).unwrap();
+    }
+    let failed = render(absent.to_str().unwrap(), &dir);
+    assert!(!failed.status.success(), "destination is a directory");
+    assert!(!failed.stderr.is_empty(), "write failure must be reported");
+    fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn screenshot_bands_paint_a_fixed_tile_only_once() {
+    let dir = std::env::temp_dir().join(format!("stele-r11-fixed-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("fixed.html");
+    let output = dir.join("page.png");
+    fs::write(&source, "<!doctype html><style>body{margin:0}main{height:1300px;background:white}aside{position:fixed;top:15px;left:600px;width:20px;height:12px;background:red}</style><main><aside></aside></main>").unwrap();
+    for height in [1300, 1200] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_stele"));
+        cmd.args(["--headless", "--dump-png"]);
+        if height == 1200 {
+            cmd.args(["--viewport-height", "1200"]);
+        }
+        let result = cmd.arg(&source).arg(&output).output().unwrap();
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        let mut reader = png::Decoder::new(fs::File::open(&output).unwrap()).read_info().unwrap();
+        let mut bytes = vec![0; reader.output_buffer_size()];
+        let info = reader.next_frame(&mut bytes).unwrap();
+        fs::remove_file(&output).unwrap();
+        assert_eq!((info.width, info.height), (800, height));
+        assert_eq!(info.color_type, png::ColorType::Rgba);
+        let red: Vec<_> = bytes[..info.buffer_size()].chunks_exact(4).enumerate()
+            .filter(|(_, p)| *p == [255, 0, 0, 255])
+            .map(|(i, _)| (i % 800, i / 800))
+            .collect();
+        let expected: Vec<_> = (15..27).flat_map(|y| (600..620).map(move |x| (x, y))).collect();
+        assert_eq!(red.len(), 240, "fixed tile pixel count at height {height}");
+        assert_eq!(red, expected, "fixed tile coordinates at height {height}");
+    }
+    fs::remove_file(source).unwrap();
+    fs::remove_dir(dir).unwrap();
+}

@@ -54,6 +54,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Prepare the pinned Lodestone host adapter
+        run: sh engine/prepare.sh
+
       - name: Toolchain identity
         run: |
           set -euxo pipefail
@@ -202,7 +205,7 @@ jobs:
           # only. -Zbuild-std=std,panic_abort (cargo flag, stays on the
           # command line) is still required to build core/std for this
           # target at all.
-          export RUSTFLAGS="-L /tmp/unwindshim -Zunstable-options -Cpanic=immediate-abort ${RUSTFLAGS:-}"
+          export RUSTFLAGS="-L /tmp/unwindshim -Zunstable-options -Cpanic=immediate-abort -Cforce-unwind-tables=no ${RUSTFLAGS:-}"
           # cargo-auditable's documented drop-in use: every `cargo` below is
           # `cargo auditable`, so this build is `cargo auditable build` and
           # embeds the dependency list (.dep-v0) in the binary (B07-AC-6,
@@ -217,15 +220,19 @@ jobs:
           # proxy stays the real rustc, so rust-toolchain.toml's pin applies).
           export STELE_REAL_RUSTC="$(command -v rustc)"
           export RUSTC="$PWD/ci/rustc-unstable-options.sh"
+          # Lodestone compiles its bundled C sources for the same target.
+          export CC_i486_monolith_linux_musl="${CROSS_COMPILE}gcc"
+          export CFLAGS_i486_monolith_linux_musl="-fno-unwind-tables -fno-asynchronous-unwind-tables"
+          export AR_i486_monolith_linux_musl="${CROSS_COMPILE}ar"
           cargo build --release --offline --locked \
             --config vendor/cargo-config.toml \
             --target targets/i486-monolith-linux-musl.json \
             -Zbuild-std=std,panic_abort \
             -Zjson-target-spec
           BIN=target/i486-monolith-linux-musl/release/stele
-          ls -l "$BIN"
+          gzip -9n -c "$BIN" > "$BIN.gz"
+          ls -l "$BIN" "$BIN.gz"
           file "$BIN" || true
-
       - name: Report the embedded dependency list size (.dep-v0)
         run: |
           set -euxo pipefail
@@ -244,11 +251,11 @@ jobs:
           set -euxo pipefail
           ./accept.sh --attest-only
 
-      - name: Upload i486 binary
+      - name: Upload gzip distribution
         uses: actions/upload-artifact@v4
         with:
           name: stele-i486
-          path: target/i486-monolith-linux-musl/release/stele
+          path: target/i486-monolith-linux-musl/release/stele.gz
           if-no-files-found: error
 
   accept:
@@ -268,14 +275,22 @@ jobs:
           name: stele-i486
           path: target/i486-monolith-linux-musl/release/
 
-      # A1 + A4 live here (the i486 artifact + qemu). A3 (tty golden) already
-      # ran, live, in the `build` job above — this plain-ubuntu job has no
-      # Rust toolchain, so accept.sh's cargo-dependent A3 block degrades to
-      # PENDING here rather than failing (see accept.sh's A3 section).
+      - name: Unpack the shipped executable for A1 and A4
+        run: gzip -dc target/i486-monolith-linux-musl/release/stele.gz > target/i486-monolith-linux-musl/release/stele
+
+      # The runner can have an unpinned Cargo but lacks the prepared
+      # adapter. Use this same run's host for all repeated A3/A5 checks.
+      - name: Download the pinned host binary
+        uses: actions/download-artifact@v4
+        with:
+          name: stele-host
+          path: target/release/
+
       - name: Run acceptance (A1 + A4 live)
         run: |
           chmod +x target/i486-monolith-linux-musl/release/stele accept.sh
-          ./accept.sh
+          chmod +x target/release/stele
+          ./accept.sh --prebuilt-host
 
   # x11-smoke (packet x11-responsiveness, Task 8): a NON-GATING live smoke
   # test of `stele --x11` under a real (virtual) X server. It never gates
@@ -298,6 +313,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y xvfb xdotool || sudo apt-get install -y xvfb
+
+      - name: Prepare the pinned Lodestone host adapter
+        run: sh engine/prepare.sh
 
       - name: Build host-target release binary
         run: cargo build --release

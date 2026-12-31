@@ -1,15 +1,7 @@
-//! M4 golden: the real fetch->parse->cascade->box-tree->layout->raster->PNG
-//! pipeline run against `fixtures/basic.html`, asserted exact (by decoded
-//! RGBA pixels, not raw PNG bytes — robust to encoder metadata differences)
-//! against a checked-in golden image. This is a PROPOSED golden (brief §10
-//! blessing discipline, same as `tests/tty_golden.rs`'s own `basic.tty.txt`)
-//! — an implementer never self-blesses; the orchestrator/reviewer visually
-//! inspects `goldens/basic.png` and countersigns before it's trusted.
-//!
-//! This test exercises the same wiring `stele --headless --dump-png` uses
-//! in `main.rs`, minus the fetch hop (the fixture is read via `include_str!`
-//! instead of `file://`, matching `tests/tty_golden.rs`'s own convention) —
-//! and the same default 800px viewport width `main.rs`'s `--dump-png` uses.
+//! Check both sides of the R11 migration. The CLI drives Lodestone at the
+//! standard 800px width. The original M4 helper keeps its own reference so
+//! the migration cannot hide a regression in the historical raster path.
+//! Both comparisons decode RGBA to ignore differences in PNG compression.
 
 use std::collections::HashMap;
 
@@ -21,10 +13,10 @@ use stele::surface::{Color, MemSurface};
 
 const BASIC_HTML: &str = include_str!("../fixtures/basic.html");
 const GOLDEN_PNG: &[u8] = include_bytes!("../goldens/basic.png");
+const PRE_LODESTONE_PNG: &[u8] = include_bytes!("../goldens/basic-pre-lodestone.png");
 const VIEWPORT_WIDTH: u32 = 800;
 
-/// Render `html` to PNG bytes via the same pipeline `main.rs`'s `dump_png`
-/// drives (fetch hop excluded — see module docs).
+/// Render the pre-Lodestone M4 fixture without a fetch.
 fn render_png(html: &str) -> Vec<u8> {
     let dom_tree = dom::parser::parse(html);
     let styles = cascade::cascade(&dom_tree, &[]);
@@ -60,12 +52,30 @@ fn decode(bytes: &[u8]) -> (u32, u32, Vec<u8>) {
 
 #[test]
 fn basic_fixture_png_matches_golden_pixels() {
-    let actual_bytes = render_png(BASIC_HTML);
+    let path = std::env::temp_dir().join(format!("stele-basic-{}.png", std::process::id()));
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_stele"))
+        .args(["--headless", "--dump-png", "fixtures/basic.html"])
+        .arg(&path)
+        .output()
+        .expect("run stele --dump-png");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let actual_bytes = std::fs::read(&path).expect("read rendered fixture");
+    std::fs::remove_file(path).unwrap();
     let (aw, ah, apx) = decode(&actual_bytes);
     let (gw, gh, gpx) = decode(GOLDEN_PNG);
 
+    assert_eq!(aw, VIEWPORT_WIDTH);
     assert_eq!((aw, ah), (gw, gh), "rendered PNG dimensions changed from the PROPOSED golden");
     assert_eq!(apx, gpx, "rendered PNG pixels changed from the PROPOSED golden (goldens/basic.png)");
+}
+
+#[test]
+fn basic_fixture_pre_lodestone_pixels_are_preserved() {
+    let actual_bytes = render_png(BASIC_HTML);
+    let (aw, ah, apx) = decode(&actual_bytes);
+    let (gw, gh, gpx) = decode(PRE_LODESTONE_PNG);
+    assert_eq!((aw, ah), (gw, gh), "historical PNG dimensions changed");
+    assert_eq!(apx, gpx, "historical PNG pixels changed");
 }
 
 #[test]

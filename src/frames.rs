@@ -520,7 +520,7 @@ fn parse_track_token(tok: &str) -> Track {
 /// zero/negative region as "nothing to draw" before this is even reached,
 /// but this function holds that guarantee independently since it's the
 /// unit that's directly tested.
-fn compute_track_extents(spec: Option<&str>, total_px: f32) -> Vec<f32> {
+pub fn compute_track_extents(spec: Option<&str>, total_px: f32) -> Vec<f32> {
     let tracks = parse_track_spec(spec);
     let total = if total_px.is_finite() && total_px > 0.0 { total_px } else { 0.0 };
     if total == 0.0 {

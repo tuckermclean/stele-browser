@@ -321,21 +321,21 @@ nodes:
     deps: [D01, D02, S05, S06, S07, S08, L01, L05, R02, H03, F01, B02, H05]
     track: done
     status: imported
-    owns: ["tests/tty_golden.rs", "tests/tty_color_golden.rs", "tests/author_css_golden.rs", "tests/block_in_inline_golden.rs", "tests/details_golden.rs", "tests/entities_golden.rs", "tests/lists_golden.rs", "tests/media_query_golden.rs", "tests/noscript_golden.rs", "tests/frames_golden.rs", "fixtures/basic.html", "fixtures/forms.html", "fixtures/tables.html", "fixtures/text-align.html", "fixtures/tty-color.html", "fixtures/author-css.html", "fixtures/block-in-inline.html", "fixtures/details.html", "fixtures/entities.html", "fixtures/lists.html", "fixtures/media-query.html", "fixtures/noscript.html", "fixtures/frames.html", "fixtures/frame_*", "fixtures/link-css.*", "fixtures/color-scheme.html", "goldens/basic.tty.txt", "goldens/forms.tty.txt", "goldens/tables.tty.txt", "goldens/text-align.txt", "goldens/tty-color.ansi", "goldens/author-css.tty.txt", "goldens/block-in-inline.txt", "goldens/details.tty.txt", "goldens/entities.tty.txt", "goldens/lists.tty.txt", "goldens/media-query-*", "goldens/noscript.tty.txt", "goldens/frames.tty.txt", "goldens/link-css.tty.txt", "goldens/m0-hello.txt"]
+    owns: ["tests/tty_golden.rs", "tests/tty_color_golden.rs", "tests/author_css_golden.rs", "tests/block_in_inline_golden.rs", "tests/details_golden.rs", "tests/entities_golden.rs", "tests/lists_golden.rs", "tests/media_query_golden.rs", "tests/noscript_golden.rs", "tests/frames_golden.rs", "fixtures/basic.html", "fixtures/forms.html", "fixtures/tables.html", "fixtures/text-align.html", "fixtures/tty-color.html", "fixtures/author-css.html", "fixtures/block-in-inline.html", "fixtures/details.html", "fixtures/entities.html", "fixtures/lists.html", "fixtures/media-query.html", "fixtures/noscript.html", "fixtures/frames.html", "fixtures/frame_*", "fixtures/link-css.*", "fixtures/color-scheme.html", "goldens/basic.tty.txt", "goldens/forms.tty.txt", "goldens/tables.tty.txt", "goldens/text-align.txt", "goldens/tty-color.ansi", "goldens/author-css.tty.txt", "goldens/block-in-inline.txt", "goldens/block-in-inline.pre-lodestone.txt", "goldens/details.tty.txt", "goldens/entities.tty.txt", "goldens/lists.tty.txt", "goldens/media-query-*", "goldens/noscript.tty.txt", "goldens/frames.tty.txt", "goldens/link-css.tty.txt", "goldens/m0-hello.txt"]
     summary: "The tty text goldens (basic, tables, forms, text-align, tty-color ANSI, author CSS, block-in-inline, details, entities, lists, media queries, noscript, frames, link-css), their fixtures and tests, the color-scheme fixture, and m0-hello.txt; also compared through the binary by accept.sh A3-A3d and A3h-A3n."
   - id: G05
     name: layout-goldens
     deps: [D01, D02, S06, S07, L01, L04, L05, R01, R02, R03, B02, H05]
     track: done
     status: imported
-    owns: ["tests/flex_polite_golden.rs", "tests/grid_golden.rs", "tests/css1_float_golden.rs", "tests/hr_rule_golden.rs", "tests/table_border_golden.rs", "tests/table_spacing_golden.rs", "fixtures/flex-polite.html", "fixtures/grid.html", "fixtures/css1-float-5526c.html", "fixtures/evidence/css1-float-5526c.*", "fixtures/hr-rule.html", "fixtures/table-border.html", "fixtures/table-spacing.html", "fixtures/pos-*", "fixtures/z-*", "fixtures/gc-*", "fixtures/bc-*", "fixtures/viewport-clip.html", "fixtures/acid2.html", "goldens/flex-polite.png", "goldens/grid.png", "goldens/css1-float-5526c.png", "goldens/hr-rule.*", "goldens/table-border.*", "goldens/table-spacing.*", "goldens/pos-*", "goldens/z-*", "goldens/gc-*", "goldens/bc-*", "goldens/viewport-clip.png", "goldens/acid2-scrolled.png"]
+    owns: ["tests/flex_polite_golden.rs", "tests/grid_golden.rs", "tests/css1_float_golden.rs", "tests/hr_rule_golden.rs", "tests/table_border_golden.rs", "tests/table_spacing_golden.rs", "fixtures/flex-polite.html", "fixtures/grid.html", "fixtures/css1-float-5526c.html", "fixtures/evidence/css1-float-5526c.*", "fixtures/hr-rule.html", "fixtures/table-border.html", "fixtures/table-spacing.html", "fixtures/pos-*", "fixtures/z-*", "fixtures/gc-*", "fixtures/bc-*", "fixtures/viewport-clip.html", "fixtures/acid2.html", "goldens/flex-polite.png", "goldens/grid.png", "goldens/css1-float-5526c.png", "goldens/css1-float-5526c.pre-lodestone.png", "goldens/hr-rule.*", "goldens/table-border.*", "goldens/table-spacing.*", "goldens/pos-*", "goldens/z-*", "goldens/gc-*", "goldens/bc-*", "goldens/viewport-clip.png", "goldens/acid2-scrolled.png"]
     summary: "The CSS layout goldens: flex, grid, the W3C CSS1 float test with its evidence, hr and table rules, the positioning, z-order, generated-content and box-constraint micro-fixtures, the fixed viewport and Acid2 scrolled to #top."
   - id: G06
     name: paint-goldens
     deps: [D02, S06, L01, L05, R01, R02, R03, R05, F05, B02, H05, G04]
     track: done
     status: imported
-    owns: ["tests/png_golden.rs", "tests/presentational_golden.rs", "fixtures/presentational.html", "fixtures/controls.html", "fixtures/punctuation.html", "fixtures/inline-spacing.html", "goldens/basic.png", "goldens/presentational.*", "goldens/controls.*", "goldens/punctuation.*", "goldens/inline-spacing.*", "goldens/chrome-basic.png", "goldens/attestations.png"]
+    owns: ["tests/png_golden.rs", "tests/presentational_golden.rs", "fixtures/presentational.html", "fixtures/controls.html", "fixtures/punctuation.html", "fixtures/inline-spacing.html", "goldens/basic.png", "goldens/basic-pre-lodestone.png", "goldens/presentational.*", "goldens/controls.*", "goldens/punctuation.*", "goldens/inline-spacing.*", "goldens/chrome-basic.png", "goldens/attestations.png"]
     summary: "The painting and text goldens: basic.png, presentational attributes, form-control labels, glyph fallback, inline spacing, the browser chrome screenshot (A5u, known red outside CI) and about:attestations."
   - id: G07
     name: corpus-and-robustness
@@ -420,3 +420,9 @@ nodes:
     track: build
     owns: ["tests/attestation_checks.rs"]
     summary: "Charter C8's ceremony: crates vendored at build time against committed checksums, a cargo-auditable i486 binary, and cargo audit, each checked by accept.sh as PASS, FAIL or PENDING; a git package passes only when its lock source pins a full commit and its vendored copy matches it."
+  - id: R11
+    name: lodestone-view
+    deps: [B01, B02, B03, H01, H03, H04, H05, L05, R02, R07, R08]
+    track: render
+    owns: ["src/lodestone_host.rs", "src/lodestone_window.rs", "src/lodestone_png.rs", "src/lodestone_tty.rs", "engine/", "tests/lodestone.rs"]
+    summary: "One Lodestone engine serves X11, headless, fbdev and terminal modes. The gzipped i486 distribution fits a floppy."

@@ -1,30 +1,5 @@
-//! M6 golden (acceptance A5): `fixtures/kitchen-sink.html`, "the everything
-//! page" — a single document exercising the WHOLE curated dialect at once
-//! (headings, inline markup, lists, blockquote, pre, hr, br, a table with
-//! colspan/rowspan, a form, plain + floated images, author-CSS flexbox,
-//! details/summary open+closed, noscript, entities, and a small `@media`
-//! rule) as a coverage benchmark + regression net — NOT an adversarial
-//! torture test (`fixtures/soup.html`/`tests/fuzz_totality.rs` are that).
-//!
-//! Two goldens, both PROPOSED (brief §10 blessing discipline, same as every
-//! other golden in this repo — the implementer never self-blesses; the
-//! orchestrator/reviewer views `goldens/kitchen-sink.png` and reads
-//! `goldens/kitchen-sink.tty.txt` to countersign):
-//!   - `goldens/kitchen-sink.tty.txt`: the real fetch(skip)->parse->cascade
-//!     (WITH author sheets, `@media` flattened against the tty viewport)->
-//!     box-tree->layout->tty pipeline, matching `tests/tty_golden.rs`'s own
-//!     convention (`include_str!`, no image fetch — `--dump-text` never
-//!     decodes images either, see `main.rs::dump_text`'s doc comment).
-//!   - `goldens/kitchen-sink.png`: the real fetch(`file://`)->parse->cascade
-//!     ->images pre-pass->box-tree->layout->raster->PNG pipeline, matching
-//!     `tests/images_golden.rs`'s own convention (a REAL `file://` fetch,
-//!     since the fixture's `<img src>`s are genuine relative siblings on
-//!     disk that need decoding for the screenshot to be real pixels, not
-//!     placeholders) at the same 800px default width `main.rs::dump_png`
-//!     uses.
-//!
-//! `accept.sh`'s A5 block drives the compiled binary over this same fixture
-//! end to end (real process, real fetch layer) as an independent check.
+//! The public Lodestone CLI exercises both terminal and full-page paint.
+//! Retain the original M6 pipeline and its unmodified references as well.
 
 use std::collections::HashMap;
 
@@ -107,21 +82,48 @@ fn decode_png(bytes: &[u8]) -> (u32, u32, Vec<u8>) {
     (info.width, info.height, buf)
 }
 
+fn capture(mode: &str) -> Vec<u8> {
+    let path = std::env::temp_dir().join(format!("stele-sink-{}.png", std::process::id()));
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_stele"));
+    cmd.args(["--headless", mode, "fixtures/kitchen-sink.html"]);
+    if mode == "--dump-png" {
+        cmd.arg(&path);
+    }
+    let output = cmd.output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    if mode == "--dump-text" {
+        return output.stdout;
+    }
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    bytes
+}
+
 #[test]
 fn kitchen_sink_tty_dump_matches_golden() {
+    assert_eq!(capture("--dump-text"), GOLDEN_TTY.as_bytes());
+}
+
+#[test]
+fn kitchen_sink_png_matches_golden_pixels() {
+    assert_eq!(decode_png(&capture("--dump-png")), decode_png(GOLDEN_PNG));
+}
+
+#[test]
+fn historical_kitchen_sink_tty_matches_its_reference() {
     let actual = dump_tty(KITCHEN_SINK_HTML, COLS);
     assert_eq!(
         actual,
-        GOLDEN_TTY.trim_end_matches('\n'),
+        include_str!("../goldens/kitchen-sink.tty.pre-lodestone.txt").trim_end_matches('\n'),
         "tty dump of fixtures/kitchen-sink.html changed from the PROPOSED golden"
     );
 }
 
 #[test]
-fn kitchen_sink_png_matches_golden_pixels() {
+fn historical_kitchen_sink_png_matches_its_reference() {
     let actual_bytes = render_png();
     let (aw, ah, apx) = decode_png(&actual_bytes);
-    let (gw, gh, gpx) = decode_png(GOLDEN_PNG);
+    let (gw, gh, gpx) = decode_png(include_bytes!("../goldens/kitchen-sink.pre-lodestone.png"));
     assert_eq!((aw, ah), (gw, gh), "rendered PNG dimensions changed from the PROPOSED golden");
     assert_eq!(apx, gpx, "rendered PNG pixels changed from the PROPOSED golden (goldens/kitchen-sink.png)");
 }

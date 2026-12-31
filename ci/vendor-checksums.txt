@@ -15,10 +15,11 @@ gimli 0.32.3 registry+https://github.com/rust-lang/crates.io-index b5caa66d98f42
 hashbrown 0.17.1 registry+https://github.com/rust-lang/crates.io-index 169ca681eb37283f171684e54ef4e182449f280a8a39bd00edc41ec673259910
 hermit-abi 0.5.2 registry+https://github.com/rust-lang/crates.io-index 290f6c7db708857313a2a21c966cb8658fdb3ed3047bc6e086efd31eb269a867
 libc 0.2.185 registry+https://github.com/rust-lang/crates.io-index bd3c6f45a958a81239bba4733fedd588128f8cd7ead8993d66299a860185db95
+lodestone 0.1.0 git+https://github.com/tuckermclean/lodestone?rev=880260ab6bd5a3f318c8380354c5ff78f187128f#880260ab6bd5a3f318c8380354c5ff78f187128f 71d074f34d5efeb61a56d907446d747ac0461ce16e38a6f5ce942e63bd516cc3
 memchr 2.7.6 registry+https://github.com/rust-lang/crates.io-index dd050c9a2631968e32e01a198a8c8a78e6ec4d99acf7602b2ffcc28446e58096
 moto-rt 0.16.0 registry+https://github.com/rust-lang/crates.io-index 02db611a75664f185c206e0dae9d550cb8e34c13a91188d054aebb244df13849
 object 0.37.3 registry+https://github.com/rust-lang/crates.io-index 5c75211628cd6edbee42989d6d91530fd3d3606ed8f5737a3d36243c9ec60a7b
-protolith 0.1.0 git+https://github.com/tuckermclean/protolith?rev=b95c26d6453ee53b01caf8d1acebc2d65a07a7c8#b95c26d6453ee53b01caf8d1acebc2d65a07a7c8 e42c776b4125ecac6f821659abae4ac23dfd5a6b492fedec851abcf02a940136
+protolith 0.1.0 git+https://github.com/tuckermclean/protolith?rev=bd35218f3d37441b750c8df530d5ef1d51ba18c7#bd35218f3d37441b750c8df530d5ef1d51ba18c7 8a23667438108592c3b22f2f0b08df8775e9f2a49671b82375bc32374f091032
 r-efi 5.3.0 registry+https://github.com/rust-lang/crates.io-index 731728021fceb3836db127c644d8d0d17a118ab620d8414998abdcc9de8c61a7
 r-efi-alloc 2.1.0 registry+https://github.com/rust-lang/crates.io-index 11839fdc02d6068297104bd21b33b88a752f376c54140e1a20d49ed8d60c6115
 rand 0.9.2 registry+https://github.com/rust-lang/crates.io-index c2465c445bb446404db3c751e48aab600cd28a0d85a9f95bbb53b3819a87846b

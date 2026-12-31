@@ -1,0 +1,763 @@
+--- a/core/engine.c
++++ b/core/engine.c
+@@ -138,9 +138,25 @@
+ }
+ #include "images.inc"
+
++static int stele_backgrounds = 1;
++static int stele_color_scheme = -1;
++static int stele_capture_y = -1;
++
++void stele_capture_origin(int y) { stele_capture_y = y; }
++
++void stele_preferences(int backgrounds, int dark)
++{
++    stele_backgrounds = backgrounds;
++    stele_capture_y = -1;
++    stele_color_scheme = dark;
++    ns_css_set_color_scheme(dark > 0 ? NS_CSS_COLOR_SCHEME_DARK : NS_CSS_COLOR_SCHEME_LIGHT);
++}
++
+ ns_image *
+ m27_background_image(ns_image_cache *cache, const char *key)
+ {
++    if (!stele_backgrounds)
++        return NULL;
+     if (cache->defer_backgrounds)
+         return m25_image_placeholder(cache, key);
+     return image_cache_fetch_now(cache, key);
+@@ -358,8 +374,8 @@
+     }
+     m13_resource marker = {0};
+     d->cache.fetch(d->cache.ctx, 5, base, &marker);
+-    fprintf(stderr,"M14 CSS sheets=%u attempts=%u\n",sheets->len,walk.attempts);
+-    fprintf(stderr,"M20 CSS rules=%u retained=%u reused=%u pruning=%d\n",walk.rules_in,walk.rules_retained,walk.reused,safe);
++    if(d->profile)fprintf(stderr,"M14 CSS sheets=%u attempts=%u\n",sheets->len,walk.attempts);
++    if(d->profile)fprintf(stderr,"M20 CSS rules=%u retained=%u reused=%u pruning=%d\n",walk.rules_in,walk.rules_retained,walk.reused,safe);
+     if(walk.classes)g_hash_table_destroy(walk.classes);
+     if(walk.ids)g_hash_table_destroy(walk.ids);
+     for(unsigned i=0;i<walk.cached_count;i++){g_free(walk.cached[i].url);g_free(walk.cached[i].layer);}
+@@ -560,7 +576,7 @@
+     ns_css_set_container_map(NULL);
+     if(last)g_hash_table_destroy(last);
+     if(d->profile)fprintf(stderr,"M27 PROFILE cascade_us=%llu layout_us=%llu\n",(unsigned long long)cascade_time,(unsigned long long)layout_time);
+-    fprintf(stderr,"M22 CASCADE_LAYOUT passes=%u converged=%d\n",passes,converged);
++    if(d->profile)fprintf(stderr,"M22 CASCADE_LAYOUT passes=%u converged=%d\n",passes,converged);
+ }
+ /* Opt-in geometry trace. One entry per principal element box, including
+  * inline atomics. Stable element-only sibling paths match a DOM snapshot. */
+@@ -822,8 +838,8 @@
+ {
+     d->risk_count = d->local_effects = d->global_effects = 0;
+     d->scroll_reuse=scan_box(d,d->root,0,NULL,0,0);
+-    fprintf(stderr,"M15 plan reuse=%d spans=%u local=%u global=%u\n",d->scroll_reuse,d->risk_count,d->local_effects,d->global_effects);
+-    for(unsigned i=0;i<d->risk_count&&i<32;i++)fprintf(stderr,"M15 span %d %d\n",d->risks[i].top,d->risks[i].bottom);
++    if(d->profile)fprintf(stderr,"M15 plan reuse=%d spans=%u local=%u global=%u\n",d->scroll_reuse,d->risk_count,d->local_effects,d->global_effects);
++    if(d->profile)for(unsigned i=0;i<d->risk_count&&i<32;i++)fprintf(stderr,"M15 span %d %d\n",d->risks[i].top,d->risks[i].bottom);
+     extern double m32_layout_right(const ns_box *, double, gboolean *);
+     d->nested_scroll = FALSE;
+     double right = m32_layout_right(d->root, d->layout_width, &d->nested_scroll);
+@@ -921,6 +937,14 @@
+     free(source);
+     if(!d->dom)goto fail;
+     ns_node_own_strings_deep(d->dom);ns_node_attach_backing(d->dom,NULL,NULL);
++    if (stele_color_scheme >= 0) {
++        ns_node *root = (ns_node *)m37_child_tag(d->dom, NS_TAG_HTML);
++        if (root) {
++            const char *mode = stele_color_scheme ? "dark" : "light";
++            ns_element_set_attr(root, "data-theme", mode);
++            ns_element_set_attr(root, "data-mode", mode);
++        }
++    }
+     ns_css_set_viewport(d->layout_width,d->layout_height);ns_paint_register_font_oracle();
+     ns_css_relayout_enter();ns_css_set_doc_base(base);ns_css_style_element_cache_begin();
+     GPtrArray *sheets=g_ptr_array_new();collect(d,sheets,base);
+@@ -1458,7 +1482,10 @@
+         gfx_t *g=gfx_create(s);
+         if(gfx_status(g)!=GFX_STATUS_SUCCESS){gfx_destroy(g);gfx_surface_destroy(s);return -1;}
+         gfx_set_source_rgb(g,1,1,1);gfx_paint(g);
+-        ns_paint_set_device_viewport(0,0,d->width,d->height);
++        /* A band is a clip of one screenshot, not a new scroll gesture.
++         * Device to user conversion adds scroll back to this origin. */
++        int origin = stele_capture_y < 0 ? 0 : stele_capture_y - scroll;
++        ns_paint_set_device_viewport(0,origin,d->width,origin+d->height);
+         gfx_translate(g,-d->scroll_x,-scroll);
+         if(d->profile){setup+=now_us()-t;t=now_us();}
+         d->recording_band = 1u << (top / BAND_H);
+@@ -2354,10 +2381,25 @@
+     return ns_element_get_attr(n,key);
+ }
+
++/* Text is resolved during layout. Attribute pointers are borrowed from
++ * the live document, so the native host copies each label before reentry.
++ * Keep the caption independent of the successful-control value. */
++const char *stele_button_fallback(const ns_node *n) {
++    const char *names[] = { "value", "aria-label", "title" };
++    for (unsigned i = 0; i < 3; i++) {
++        const char *value = ns_element_get_attr(n, names[i]);
++        if (value && value[strspn(value, " \t\n\r\f")]) return value;
++    }
++    return ns_form_is_submit_trigger(n) && ns_form_owner(n, ns_node_root(n))
++        ? "Submit" : "";
++}
++
+ const char *lode_label(const ns_node *n) {
+-    const char *s=ns_element_get_attr(n,"value");
+-    if(!s && n->first_child)s=n->first_child->text;
+-    return s?s:"Submit";
++    if (ns_node_is_tag(n, NS_TAG_BUTTON)) {
++        const char *text = n->first_child ? n->first_child->text : NULL;
++        if (text && text[strspn(text, " \t\n\r\f")]) return text;
++    }
++    return stele_button_fallback(n);
+ }
+
+ int lode_checked(const ns_node *n) {return ns_input_is_checked(n);}
+@@ -2415,3 +2457,5 @@
+     ns_element_set_attr(node,"data-nd-checked","1");
+     m32_edit(d,NULL,NULL,0);
+ }
++
++#include "stele_text.inc"
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -2,6 +2,7 @@
+ #![doc = include_str!("../docs/stele.md")]
+ //! A single, non-reentrant static Web document. The host owns navigation.
+ //! All viewport coordinates are device pixels relative to the content origin.
++pub mod projection;
+ mod budget;
+ pub use budget::Memory;
+ mod ffi;
+@@ -195,6 +196,7 @@
+         };
+         // C copies the source and base during open. Only the boxed fetch context escapes.
+         let raw = unsafe {
++            projection::apply_preferences(resources.loader.background_images());
+             ffi::m32_open(
+                 html.as_ptr(),
+                 html.len(),
+@@ -266,6 +268,9 @@
+         if view == self.view {
+             return Ok(());
+         }
++        // m32_resize discards the previous cascade and starts a fresh
++        // collection. Replaying the same sheets must not exhaust the budget.
++        self.resources.begin_cascade();
+         if unsafe {
+             ffi::m32_resize(
+                 self.raw,
+--- a/src/resources.rs
++++ b/src/resources.rs
+@@ -30,6 +30,10 @@
+ }
+
+ pub trait Loader {
++    fn background_images(&self) -> bool {
++        true
++    }
++
+     fn load(&mut self, kind: Kind, url: &str) -> Option<Asset>;
+ }
+ impl<F: FnMut(Kind, &str) -> Option<Asset>> Loader for F {
+@@ -151,6 +155,10 @@
+             css_bytes: 0,
+         }
+     }
++    pub(crate) fn begin_cascade(&mut self) {
++        self.css_bytes = 0;
++    }
++
+     pub fn get(&mut self, kind: Kind, href: &str) -> Option<Resource> {
+         let url = self.base.resolve(href);
+         let a = if url.scheme() == "data" {
+--- a/src/ui.rs
++++ b/src/ui.rs
+@@ -90,7 +90,7 @@
+     Field(TextField, bool),
+     Submit(Button, String),
+     Check(Toggle),
+-    Choices(List, Vec<Ptr>),
++    Choices(List, Vec<Ptr>, bool),
+ }
+ struct Control {
+     node: Ptr,
+@@ -121,7 +121,10 @@
+                 }
+                 let mut items: (List, Vec<Ptr>) = (List::new(zero, 18), Vec::new());
+                 ffi::lode_options(node, receive, (&mut items as *mut (List, Vec<Ptr>)).cast());
+-                Native::Choices(items.0, items.1)
++                let multiple = !ffi::lode_attr(node, b"multiple\0".as_ptr().cast()).is_null();
++                let size = string(ffi::lode_attr(node, b"size\0".as_ptr().cast()));
++                let single = !multiple && size.trim().parse::<u32>().unwrap_or(1) <= 1;
++                Native::Choices(items.0, items.1, single)
+             }
+             _ => return None,
+         };
+@@ -132,7 +135,7 @@
+             Native::Field(w, _) => w.rect(),
+             Native::Submit(w, _) => w.rect(),
+             Native::Check(w) => w.rect(),
+-            Native::Choices(w, _) => w.rect(),
++            Native::Choices(w, _, _) => w.rect(),
+         }
+     }
+     fn place(&mut self, rect: Rect) {
+@@ -140,7 +143,17 @@
+             Native::Field(w, _) => w.set_rect(rect),
+             Native::Submit(w, _) => w.set_rect(rect),
+             Native::Check(w) => w.set_rect(rect),
+-            Native::Choices(w, _) => {
++            Native::Choices(w, _, single) => {
++                // List draws partial rows too. A closed select has one row
++                // covering the whole control, including its hit target.
++                if *single && w.row_height() != rect.height.max(1) {
++                    let mut row = List::new(rect, rect.height);
++                    let selected = w.selected();
++                    row.items = std::mem::take(&mut w.items);
++                    row.select(selected);
++                    row.set_focused(w.is_focused());
++                    *w = row;
++                }
+                 w.set_rect(rect);
+                 if let Some(i) = w.selected() {
+                     w.set_top(i)
+@@ -153,7 +166,7 @@
+             Native::Field(w, _) => w.set_focused(on),
+             Native::Submit(w, _) => w.set_focused(on),
+             Native::Check(w) => w.set_focused(on),
+-            Native::Choices(w, _) => w.set_focused(on),
++            Native::Choices(w, _, _) => w.set_focused(on),
+         }
+     }
+     fn draw(&mut self, c: &mut Canvas, style: &Style) {
+@@ -170,7 +183,7 @@
+             ),
+             Native::Submit(w, label) => w.draw(c, &FONT, label, style),
+             Native::Check(w) => w.draw(c, &FONT, "", style),
+-            Native::Choices(w, _) => w.draw(c, &FONT, style),
++            Native::Choices(w, _, _) => w.draw(c, &FONT, style),
+         }
+         c.reset_clip();
+     }
+@@ -186,7 +199,7 @@
+                 response
+             }
+             Native::Submit(w, _) => w.handle(event),
+-            Native::Choices(w, items) => {
++            Native::Choices(w, items, _) => {
+                 let old = w.selected();
+                 let result = w.handle(event);
+                 if old != w.selected() {
+@@ -327,6 +340,11 @@
+             zoom: self.document.viewport().zoom,
+         };
+         vp.validate()?;
++        // Progressive image updates repaint only damaged rectangles.
++        // Keep the rest of the last composed frame at the same size.
++        if (width, height) == (self.canvas.width(), self.canvas.height()) {
++            return self.fit();
++        }
+         self.canvas = Canvas::new(width, height);
+         self.previous.clear();
+         self.updates.clear();
+@@ -334,12 +352,15 @@
+     }
+     fn fit(&mut self) -> Result<()> {
+         let (w, h) = (self.canvas.width(), self.canvas.height());
+-        let zoom = self.document.viewport().zoom;
+-        let mut size = Viewport {
+-            width: w,
+-            height: h,
+-            zoom,
+-        };
++        // Start from the last settled viewport on image updates. Changing
++        // a scrollbar only needs a new cascade if its presence changes.
++        let mut size = self.document.viewport();
++        if size.width > w || size.height > h ||
++            w - size.width > BAR || h - size.height > BAR {
++            size.width = w;
++            size.height = h;
++        }
++        let zoom = size.zoom;
+         for _ in 0..3 {
+             self.document.resize(size)?;
+             let (x, y) = self.document.scroll_limit();
+@@ -450,6 +471,11 @@
+     pub fn canvas(&self) -> &Canvas {
+         &self.canvas
+     }
++    /// Shell accelerators must yield to the current page control.
++    pub fn control_focused(&self) -> bool {
++        self.focus.is_some()
++    }
++
+     /// Control bounds in viewport coordinates, useful for accessibility and tests.
+     pub fn control_rects(&self) -> impl Iterator<Item = Rect> + '_ {
+         self.controls
+--- a/src/fonts.rs
++++ b/src/fonts.rs
+@@ -13,9 +13,31 @@
+ #[derive(Default)]
+ pub struct PageFonts {
+     faces: HashMap<Request, Face>,
++    grid_size: Option<fn(f32) -> u32>,
++    bitmap: Option<fn(char, f32, bool) -> Strike>,
++}
++
++/// A fixed-pitch host strike. Each row is right-aligned, least significant
++/// visible bit first. At most 48 pixels wide and 32 pixels tall.
++pub struct Strike {
++    pub width: u8,
++    pub height: u8,
++    pub ascent: u8,
++    pub rows: [u64; 32],
+ }
+
+ impl PageFonts {
++    /// Character-grid clients have fixed-pitch strikes. Match the advance
++    /// during shaping so wrap, selection and control bounds use those cells.
++    pub fn grid(strike: fn(f32) -> u32) -> Self {
++        Self { grid_size: Some(strike), ..Self::default() }
++    }
++
++    /// Use the host's embedded bitmap fonts in off-screen documents.
++    pub fn bitmap(size: fn(f32) -> u32, glyph: fn(char, f32, bool) -> Strike) -> Self {
++        Self { bitmap: Some(glyph), ..Self::grid(size) }
++    }
++
+     /// Snapshot a font on the host connection. The returned metrics report
+     /// whether Protolith used its built-in fallback. An existing binding is
+     /// replaced, even on failure. Only explicitly selected CSS requests use X.
+@@ -50,6 +72,7 @@
+     stride: i32,
+     scale: i32,
+     cell: i32,
++    mask: [u8; 192],
+ }
+
+ extern "C" {
+@@ -64,6 +87,8 @@
+
+ impl ActiveFonts {
+     pub(crate) fn install(fonts: PageFonts) -> Self {
++        GRID.set(fonts.grid_size);
++        TERMINAL.set(fonts.grid_size.is_some() && fonts.bitmap.is_none());
+         let mut bank = Box::new(fonts);
+         unsafe { lode_use_fonts((&mut *bank as *mut PageFonts).cast()) }
+         Self { _bank: bank }
+@@ -72,8 +97,27 @@
+ impl Drop for ActiveFonts {
+     fn drop(&mut self) {
+         // Invalidate all C mask borrows before freeing the owned X11 strikes.
++        GRID.set(None);
++        TERMINAL.set(false);
+         unsafe { lode_use_fonts(std::ptr::null_mut()) }
+     }
++}
++
++#[no_mangle]
++extern "C" fn stele_terminal() -> i32 {
++    TERMINAL.get().into()
++}
++
++/// Normal text takes exactly one strike of vertical space on a grid.
++/// Explicit CSS line heights still go through the standard CSS path.
++#[no_mangle]
++extern "C" fn stele_grid_line_height(em: f64) -> u32 {
++    GRID.with(|cell| cell.get().map_or(0, |strike| strike(em as f32).clamp(1, 128)))
++}
++
++thread_local! {
++    static TERMINAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
++    static GRID: std::cell::Cell<Option<fn(f32) -> u32>> = const { std::cell::Cell::new(None) };
+ }
+
+ /// One call per glyph-cache miss, including metrics. Caller serializes entry,
+@@ -87,7 +131,7 @@
+     ch: u32,
+     out: *mut PageGlyph,
+ ) {
+-    let request = Request {
++    let mut request = Request {
+         family: match flags & 3 {
+             0 => Family::Mono,
+             2 => Family::Serif,
+@@ -98,6 +142,45 @@
+         italic: flags & 8 != 0,
+     };
+     let bank = &mut *bank.cast::<PageFonts>();
++    if let Some(strike) = bank.grid_size {
++        request.family = Family::Mono;
++        request.size_64 = strike(request.size_64 as f32 / 64.0).clamp(1, 128) * 64;
++    }
++    if let Some(bitmap) = bank.bitmap {
++        let glyph = bitmap(char::from_u32(ch).unwrap_or(char::REPLACEMENT_CHARACTER),
++                           request.size_64 as f32 / 64.0, request.bold);
++        let width = glyph.width.clamp(1, 48);
++        let height = glyph.height.clamp(1, 32);
++        let ascent = glyph.ascent.min(height);
++        let stride = width.div_ceil(8);
++        let mut mask = [0; 192];
++        for (&row, dest) in glyph.rows.iter().zip(mask.chunks_exact_mut(stride.into())) {
++            // Terminus stores its leftmost pixel at bit zero. The
++            // Lodestone bit blitter consumes the high bit first.
++            let bits = row.reverse_bits().to_be_bytes();
++            dest.copy_from_slice(&bits[..stride as usize]);
++        }
++        // Each C cache slot owns its mask until evicted. Write the self-pointer
++        // only once it has reached its stable destination.
++        out.write(PageGlyph {
++            rows: std::ptr::null(),
++            ascent: i32::from(ascent) * 1024,
++            descent: i32::from(height - ascent) * 1024,
++            // The host's glyph resolver drops unsupported scalars. Keep
++            // one blank mask column for safe storage, with zero advance.
++            advance: if glyph.width == 0 { 0 } else { i32::from(width) * 1024 },
++            left: 0,
++            top: -i32::from(ascent),
++            width: width.into(),
++            height: height.into(),
++            stride: stride.into(),
++            scale: 1,
++            cell: 0,
++            mask,
++        });
++        (*out).rows = std::ptr::addr_of!((*out).mask).cast();
++        return;
++    }
+     let face = bank
+         .faces
+         .entry(request)
+@@ -122,5 +205,6 @@
+         stride: glyph.stride as i32,
+         scale: glyph.scale.into(),
+         cell: cell.into(),
++        mask: [0; 192],
+     });
+ }
+--- a/core/paint-profile.c
++++ b/core/paint-profile.c
+@@ -2316,6 +2316,9 @@
+ ns_paint_normal_line_height_px(const ns_style *s)
+ {
+     double font_size = length_or(s ? ns_style_get(s, NS_CSS_FONT_SIZE) : NULL, 16);
++    extern unsigned stele_grid_line_height(double);
++    unsigned strike = stele_grid_line_height(font_size);
++    if (strike) return strike;
+     double factor = 1.2;
+     const ns_css_value *family = s ? ns_style_get(s, NS_CSS_FONT_FAMILY) : NULL;
+     if (family && family->kind == NS_CSS_V_KEYWORD && family->u.keyword) {
+@@ -3072,6 +3075,12 @@
+     ns_pango_layout_get_pixel_size(layout, NULL, &ph);
+     double pango_asc = ns_pango_layout_get_baseline(layout) / (double)NS_PANGO_SCALE;
+     double pango_desc = ph - pango_asc;
++    /* In a replaced-only line there is no glyph descent. Respect the
++     * intrinsic advance measured by the shape, retaining the strut for
++     * text and mixed lines, as specified by Stele's replaced word metrics. */
++    if (b->text && b->inline_atomics->len && strlen(b->text) == 3 * b->inline_atomics->len &&
++        pango_desc == 0 && pango_asc >= asc + desc)
++        strut_desc = 0;
+     double line_asc = pango_asc > asc + 0.5 ? MAX(strut_asc, pango_asc) : strut_asc;
+     double line_desc = pango_desc > desc + 0.5 ? MAX(strut_desc, pango_desc)
+                                                : strut_desc;
+@@ -5314,12 +5323,25 @@
+     double cx = b->x + b->margin.left + b->border.left + b->padding.left;
+     double cy = b->y + b->margin.top  + b->border.top  + b->padding.top;
+     paint_texture_drop_shadows(cr, surf, b, sx, sy, ox, oy, filter_kw);
++    // Keep an integer-sized replacement on the device grid at 1:1.
++    // A fractional inline baseline otherwise makes the sampler mix the
++    // final texel with transparent black. Preserve subpixel transforms and
++    // explicit fractional sizing, and leave object-fit letterboxes clear.
++    gfx_matrix_t matrix;
++    gfx_get_matrix(cr, &matrix);
++    gboolean fills = ox == 0 && oy == 0 && sx == cw / iw && sy == ch / ih;
++    if (fills && cw == floor(cw) && ch == floor(ch) &&
++        matrix.xx == 1 && matrix.yy == 1 && matrix.xy == 0 && matrix.yx == 0) {
++        cx = round(cx + matrix.x0) - matrix.x0;
++        cy = round(cy + matrix.y0) - matrix.y0;
++    }
+     apply_box_content_clip(cr, b);
+     gfx_rectangle(cr, cx, cy, cw, ch);
+     gfx_clip(cr);
+     gfx_translate(cr, cx + ox, cy + oy);
+     gfx_scale(cr, sx, sy);
+     gfx_set_source_surface(cr, surf, 0, 0);
++    if (fills) gfx_pattern_set_extend(gfx_get_source(cr), GFX_EXTEND_PAD);
+     const ns_css_value *ir = st ? ns_style_get(st, NS_CSS_IMAGE_RENDERING) : NULL;
+     if (ir && ir->kind == NS_CSS_V_KEYWORD && ir->u.keyword &&
+         (strcmp(ir->u.keyword, "pixelated") == 0 ||
+@@ -7481,7 +7503,10 @@
+ box_keeps_negative_descendants(const ns_box *b)
+ {
+     const ns_style *s = b->style;
+-    if (box_is_z_ordered(b) && box_has_z_index(b)) return TRUE;
++    /* Stele composites positioned subtrees atomically, including auto-z
++     * containers (P2). Keep negative children above their own container's
++     * paint and below its in-flow text in the same stacking pass. */
++    if (box_is_z_ordered(b)) return TRUE;
+     if (box_opacity(b) < 0.999 || box_establishes_3d(b) || box_has_filter(b))
+         return TRUE;
+     if (!s) return FALSE;
+@@ -8592,7 +8617,7 @@
+     g_paint_cull_margin=margin && !strcmp(margin,"64") ? 64.0 : 400.0;
+     m16_begin();
+     ns_paint_list_ordinals_begin();
+-    rgba bg = { 254.0 / 255, 254.0 / 255, 254.0 / 255, 1 };
++    rgba bg = { 1, 1, 1, 1 };
+     canvas_background_of(root, &bg);
+     gfx_save(cr);
+     set_source_rgba(cr, bg);
+@@ -8619,7 +8644,7 @@
+                         const struct ns_selection *sel)
+ {
+     ns_paint_list_ordinals_begin();
+-    rgba bg = { 254.0 / 255, 254.0 / 255, 254.0 / 255, 1 };
++    rgba bg = { 1, 1, 1, 1 };
+     canvas_background_of(root, &bg);
+     gfx_save(cr);
+     set_source_rgba(cr, bg);
+--- a/core/layout-generated.c
++++ b/core/layout-generated.c
+@@ -3264,12 +3264,9 @@
+         } else if (type && (g_ascii_strcasecmp(type, "submit") == 0 ||
+                             g_ascii_strcasecmp(type, "button") == 0 ||
+                             g_ascii_strcasecmp(type, "reset") == 0)) {
+-            const char *v = ns_element_get_attr(n, "value");
++            extern const char *stele_button_fallback(const ns_node *);
++            const char *v = stele_button_fallback(n);
+             gsize start = ctx->out->len;
+-            if (!v)
+-                v = g_ascii_strcasecmp(type, "submit") == 0 ? "Submit"
+-                  : g_ascii_strcasecmp(type, "reset")  == 0 ? "Reset"
+-                                                            : "Button";
+             int lead  = control_pad_spaces(s, NS_CSS_PADDING_LEFT);
+             int trail = control_pad_spaces(s, NS_CSS_PADDING_RIGHT);
+             g_string_append(ctx->out, "\xc2\xa0");
+@@ -3388,13 +3385,8 @@
+                 label = g_string_free(pseudo, FALSE);
+             } else {
+                 g_string_free(pseudo, TRUE);
+-                const char *aria = ns_element_get_attr(n, "aria-label");
+-                const char *title = ns_element_get_attr(n, "title");
+-                const char *value = ns_element_get_attr(n, "value");
+-                if (aria && *aria) label = g_strdup(aria);
+-                else if (title && *title) label = g_strdup(title);
+-                else if (value && *value) label = g_strdup(value);
+-                else label = g_strdup("");
++                extern const char *stele_button_fallback(const ns_node *);
++                label = g_strdup(stele_button_fallback(n));
+             }
+         }
+         if (!*label) {
+@@ -9968,7 +9960,11 @@
+ flex_gap_of(const ns_style *s, double basis)
+ {
+     if (!s) return 0;
+-    return gap_px(ns_style_get(s, NS_CSS_COLUMN_GAP), ns_style_get(s, NS_CSS_GAP), basis);
++    double gap = gap_px(ns_style_get(s, NS_CSS_COLUMN_GAP), ns_style_get(s, NS_CSS_GAP), basis);
++    /* Separate touching flex items by one grid cell (D3). Leave continuous
++     * inline text alone and retain the author's nonzero column gap. */
++    extern unsigned stele_grid_line_height(double);
++    return gap == 0 ? stele_grid_line_height(16.0) / 2.0 : gap;
+ }
+
+ static double
+@@ -13599,6 +13595,18 @@
+         box->parent && !box_is_doc_root(box) && !box_establishes_bfc(box) &&
+         block_height_is_auto(box, parent_content_width);
+
++    /* Keep the first and last block margins within their grid container.
++     * Sibling margins still adjoin in the usual way. */
++    extern int stele_terminal(void);
++    const ns_node *doc = box->dom && ns_node_is_tag(box->dom, NS_TAG_BODY)
++        ? ns_node_root(box->dom) : NULL;
++    /* The standard Stele viewport reserves the body inset. In legacy
++     * documents, adjoining edge margins can propagate to the viewport. */
++    if (stele_terminal() || (doc && !(doc->flags & NS_NODE_QUIRKS))) {
++        collapse_top_with_parent = FALSE;
++        collapse_bottom_with_parent = FALSE;
++    }
++
+     if (style_is_flex_container(box->style) || style_is_grid_container(box->style))
+         reorder_children_by_order(box);
+
+--- a/core/text-fast.c
++++ b/core/text-fast.c
+@@ -44,6 +44,7 @@
+     const uint8_t *rows;
+     int ascent, descent, advance;
+     int left, top, width, height, stride, scale, cell;
++    uint8_t mask[192]; /* owned 48 x 32 host strike in this cache slot */
+ } PageGlyph;
+ extern void lode_page_glyph(void *, unsigned, unsigned, unsigned, PageGlyph *);
+
+@@ -313,6 +314,12 @@
+         Run r=run_at(l,i);unsigned c=rune(l->text,end,&i);
+         int asc=r.shape?-r.rect.y:font_ascent(&r.font)+r.rise;
+         int desc=r.shape?r.rect.y+r.rect.height:font_descent(&r.font)-r.rise;
++        /* An inline replacement alone has no text beneath the baseline.
++         * Keep its intrinsic box instead of appending a phantom descender.
++         * Mixed lines still use the font strut and explicit alignment. */
++        if (r.shape && c == 0xfffc && v->pub.length == 3 && r.rect.y == -r.rect.height
++            && r.rect.height >= v->asc + v->desc)
++            v->desc = 0;
+         if(asc>v->asc)v->asc=asc;
+         if(desc>v->desc)v->desc=desc;
+         if(!r.shape){
+@@ -359,13 +366,22 @@
+     int start=0,paragraph=1;
+     for(;;){
+         int p=start,x=0,last=-1,lastx=0;
++        int separator_end=-1;
+         while(p<l->len){
+             int next=p;unsigned c=rune(l->text,l->len,&next);
+-            if(c=='\n'||c=='\r')break;
++            /* The HTML inline collector encodes BR as a UTF-8 line separator.
++             * Keep byte offsets for links, selection and styled spans. */
++            if(c=='\n'||c=='\r'||c==0x2028||c==0x2029){separator_end=next;break;}
+             int w=advance(l,c,x,p);
+             require(x<=INT_MAX-w,"line width overflow");
+             int avail=l->width;
+             if(avail>=0&&paragraph&&l->indent>0)avail=avail>l->indent?avail-l->indent:0;
++            /* A collapsed space at the right edge is allowed to hang. It
++             * must not send the preceding word to the following line. */
++            if(avail>=0&&c==' '&&x==avail&&l->wrap!=NS_PANGO_WRAP_NONE&&run_at(l,p).allow){
++                p=next;
++                break;
++            }
+             if(avail>=0&&l->wrap!=NS_PANGO_WRAP_NONE&&x+w>avail&&p>start&&run_at(l,p).allow){
+                 if(l->wrap!=NS_PANGO_WRAP_CHAR&&last>start){p=last;x=lastx;break;}
+                 if(l->wrap!=NS_PANGO_WRAP_WORD)break;
+@@ -375,11 +391,16 @@
+             if((c==' '||c=='	'||c=='-')&&run_at(l,p-1).allow){last=p;lastx=x;if(avail>=0&&l->wrap==NS_PANGO_WRAP_WORD&&x>avail)break;}
+         }
+         add_line(l,start,p,x,paragraph);
+-        if(p<l->len&&l->text[p]!='\n'&&l->text[p]!='\r')justify_line(l,&l->lines[l->nlines-1]);
+         if(p==l->len)break;
+-        if(l->text[p]=='\n'||l->text[p]=='\r'){
+-            char c=l->text[p++];if(c=='\r'&&p<l->len&&l->text[p]=='\n')p++;paragraph=1;
+-        }else{require(p>start,"no line progress");paragraph=0;}
++        if(separator_end>=0){
++            paragraph=separator_end-p==1 || (unsigned char)l->text[p+2]==0xa9;
++            if(l->text[p]=='\r'&&separator_end<l->len&&l->text[separator_end]=='\n')separator_end++;
++            p=separator_end;
++        }else{
++            justify_line(l,&l->lines[l->nlines-1]);
++            require(p>start,"no line progress");
++            paragraph=0;
++        }
+         start=p;
+     }
+     l->dirty=0;
+--- a/core/css-generated.c
++++ b/core/css-generated.c
+@@ -30453,29 +30453,46 @@
+     "img[align=left i] { margin-right: 3px; }\n"
+     "img[align=right i] { margin-left: 3px; }\n";
+
+-static ns_css_stylesheet *standard = NULL;
+-static ns_css_stylesheet *quirks = NULL;
+-/* Returns the lazily parsed UA stylesheet, with quirks additions for quirks-mode documents. */
++/* Grid and bitmap documents can alternate on one thread. Cache each UA
++ * origin independently so neither the first render nor a resize chooses
++ * the next view's defaults. Author declarations still win the cascade. */
++static ns_css_stylesheet *stele_ua[2][2];
+ static const ns_css_stylesheet *
+ ua_sheet_for(const ns_node *doc)
+ {
+-
+-    if (doc && (doc->flags & NS_NODE_QUIRKS)) {
+-        if (!quirks) {
+-            char *css = g_strconcat(kUa, kUaQuirks, NULL);
+-            g_sel_internal_attrs = TRUE;
+-            quirks = ns_css_stylesheet_parse(css, -1);
+-            g_sel_internal_attrs = FALSE;
+-            g_free(css);
+-        }
+-        return quirks;
+-    }
+-    if (!standard) {
++    extern int stele_terminal(void);
++    int grid = stele_terminal();
++    int quirks = doc && (doc->flags & NS_NODE_QUIRKS);
++    ns_css_stylesheet **slot = &stele_ua[grid][quirks];
++    if (!*slot) {
++        const char *terminal = "table { border-spacing: 0; }"
++            "td, th { padding: 0 1ch 0 0; } th { text-align: start; }"
++            "input, select, button { padding: 0; border: 0; margin: 0; font: inherit; }"
++            "button { min-width: 1ch; min-height: 1em; }"
++            ":is(dir, dl, menu, ol, ul) :is(dir, dl, menu, ol, ul) { margin-block: 1em; }"
++            "hr { height: 0; border: 0; border-top: 1px solid gray; }";
++        const char *headings = ":link { color: blue; } h2 { margin: 0.75em 0; } h3 { margin: 0.83em 0; }"
++            "h4 { margin: 1.12em 0; } h5 { margin: 1.5em 0; } h6 { margin: 1.67em 0; }";
++        /* A textless button must still size to its accessible name.
++         * Give the inline-collector path an intrinsic label to measure. */
++        const char *buttons =
++            "button:empty[title]::before { content: attr(title); }"
++            "button:empty[aria-label]::before { content: attr(aria-label); }"
++            "button:empty[value]::before { content: attr(value); }";
++        /* Native button faces extend above the glyph box. Reserve one
++         * eighth of an em before them so a wrap cannot cut the descenders
++         * in the preceding line. Authors can still set their own margin. */
++        const char *native = grid ? "" :
++            "button, input:is([type=submit i],[type=reset i],[type=button i])"
++            "{ margin-block-start: 0.125em; }";
++        char *css = g_strconcat(kUa, buttons, native, quirks ? kUaQuirks : "", headings,
++                                grid ? terminal : "", NULL);
+         g_sel_internal_attrs = TRUE;
+-        standard = ns_css_stylesheet_parse(kUa, -1);
++        *slot = ns_css_stylesheet_parse(css, -1);
+         g_sel_internal_attrs = FALSE;
+-    }
+-    return standard;
++        g_free(css);
++    }
++    return *slot;
+ }
+
+ /* Approximates line-height: normal as 1.4375 times the font size. */
+@@ -37206,12 +37223,14 @@
+     ns_css_stylesheet_cache_drop();
+     if(g_style_text_memo)g_hash_table_remove_all(g_style_text_memo);
+     /* Keep only the standard built-in rules across browser navigations. */
+-    if (!ns_getenv("M27_CACHE_UA")) {
+-        ns_css_stylesheet_free(standard);
+-        standard = NULL;
+-    }
+-    ns_css_stylesheet_free(quirks);
+-    quirks = NULL;
++    for (int grid = 0; grid < 2; ++grid) {
++        if (!ns_getenv("M27_CACHE_UA")) {
++            ns_css_stylesheet_free(stele_ua[grid][0]);
++            stele_ua[grid][0] = NULL;
++        }
++        ns_css_stylesheet_free(stele_ua[grid][1]);
++        stele_ua[grid][1] = NULL;
++    }
+     while(g_style_pool_n>0)g_free(g_style_pool[--g_style_pool_n]);
+ }
+
+--- a/core/lexbor/html/tokenizer/state.c
++++ b/core/lexbor/html/tokenizer/state.c
+@@ -2218,7 +2218,10 @@
+      * and switch to the return state.
+      */
+     /* U+003B SEMICOLON character (;) */
+-    if (tkz->is_attribute && tkz->entity_match->key != 0x3B) {
++    /* Stele preserves an unrecognized name literally. Apply the same
++     * ambiguous-prefix rule in text so a valid prefix cannot consume
++     * part of a longer name, e.g. &copycat;. */
++    if (tkz->entity_match->key != 0x3B) {
+         lxb_char_t ch;
+
+         /*
+@@ -2239,7 +2242,7 @@
+         }
+
+         /* U+003D EQUALS SIGN character (=) or ASCII alphanumeric */
+-        if (ch == 0x3D
++        if ((tkz->is_attribute && ch == 0x3D)
+             || lexbor_str_res_alphanumeric_character[ch] != LEXBOR_STR_RES_SLIP)
+         {
+             return data;

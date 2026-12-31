@@ -145,6 +145,7 @@ SOFTWARE."""
 # protolith's `(MIT OR Apache-2.0) AND OFL-1.1`: MIT text + the bundled
 # Terminus font's OFL-1.1 text, both from the package's own checkout.
 PROTOLITH_SPDX = "(MIT OR Apache-2.0) AND OFL-1.1"
+PROTOLITH_NOTICE = "tools/page-fonts/NOTICE"
 PROTOLITH_OFL_PATH = "third_party/terminus-font/OFL.TXT"
 
 # Crates whose own compiled artifact never links into `stele-i486` (excluded
@@ -258,7 +259,11 @@ def find_license_text(manifest_path: str, spdx: str, name: str, version: str) ->
             )
         mit = (manifest_dir / "LICENSE-MIT").read_text(encoding="utf-8")
         ofl = (manifest_dir / PROTOLITH_OFL_PATH).read_text(encoding="utf-8")
-        return normalize(mit) + "\n" + normalize(ofl)
+        text = normalize(mit) + "\n" + normalize(ofl)
+        notice = manifest_dir / PROTOLITH_NOTICE
+        if notice.is_file():
+            text += "\n" + normalize(notice.read_text(encoding="utf-8"))
+        return text
     files = [f.name for f in manifest_dir.iterdir() if f.is_file()]
     token = spdx.upper().replace(" ", "")
 
@@ -314,7 +319,13 @@ def generate(repo_root: Path, strict: bool = True) -> tuple[str, list[Dep]]:
 
     deps: list[Dep] = []
     for pkg in packages:
-        spdx = choose_spdx(pkg["license"] or "")
+        # The pinned page-fonts package moved its license declaration
+        # into a file. Retain the code and Terminus licenses and include
+        # the additional Adobe/DEC bitmap font permission in the same block.
+        expression = pkg["license"]
+        if pkg["name"] == "protolith" and pkg["license_file"] == PROTOLITH_NOTICE:
+            expression = PROTOLITH_SPDX
+        spdx = choose_spdx(expression or "")
         text = normalize(find_license_text(pkg["manifest_path"], spdx, pkg["name"], pkg["version"]))
         deps.append(Dep(name=pkg["name"], version=pkg["version"], spdx=spdx, license_text=text))
 

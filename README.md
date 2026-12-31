@@ -6,7 +6,7 @@ JavaScript, by construction.** Pronounced *STEE-lee*: a stele is a stone slab wh
 entire purpose is bearing inscriptions.
 
 Stele is deliberately *finished* software — a curated dialect, a feature set frozen by
-principle, and a binary that must fit on a **1.44 MB floppy**. Its thesis, shipped as
+principle, and a gzip distribution that must fit on a **1.44 MB floppy**. Its thesis, shipped as
 code: Netscape died of its own bloat. A browser that refuses to become an operating
 system can be small, fast, and done — fast enough to beat Navigator 4 to first paint on
 a 486DX2/66 with 16 MB of RAM.
@@ -47,6 +47,9 @@ the real invocation also needs a load-bearing `RUSTFLAGS` line — the unwind sh
 `-Cpanic=immediate-abort`, which must reach the `-Zbuild-std` core build — and omitting
 it yields a broken or fatter binary. accept.sh's header explains each flag.)
 
+Run `sh engine/prepare.sh` from a fresh checkout before Cargo. This applies the Stele adapter
+to the locked Lodestone revision. Pass a local Git mirror as its optional argument.
+
 The host build (for tests and headless golden dumps) is a plain `cargo build --release`
 (no `+toolchain` override — that would bypass the pin).
 
@@ -83,14 +86,11 @@ i486 binary executing under `qemu-i386 -cpu 486` (A4).
 `--tty-only` runs just the host golden check; `--bless` regenerates goldens
 (**never bless a render you haven't verified** — see [AGENTS.md](AGENTS.md)).
 
-**Two size numbers — know both:**
+**Distribution size**
 
-| Number | Bytes | Meaning |
-|---|---|---|
-| A2 gate | 2,000,000 | CI-enforced hard fail |
-| The floppy | 1,474,560 | The **real** release ceiling — tighter than A2 |
-
-Weigh every dependency, taffy feature, and decoder against the floppy, not just A2.
+CI uploads `stele.gz` as `stele-i486`. A2 reports the stripped ELF size and requires
+the gzip stream to fit in 1,474,560 bytes. Run `gzip -dk stele.gz` and `chmod +x stele`
+once on the destination. The executable uses Lodestone in every mode.
 
 ## Repository map
 

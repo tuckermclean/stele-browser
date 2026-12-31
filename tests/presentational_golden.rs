@@ -11,8 +11,8 @@
 //! paragraph, and red right-aligned text) and countersigns before either is
 //! trusted.
 //!
-//! Mirrors `tests/hr_rule_golden.rs`'s conventions exactly (`include_str!`/
-//! `include_bytes!`, no fetch — this fixture has no external resources).
+//! The production CLI and the historical raster helper each have a separate
+//! decoded RGBA reference. The historical helper omits the fetch step.
 
 use std::collections::HashMap;
 
@@ -25,6 +25,7 @@ use stele::surface::{Color, MemSurface};
 const PRESENTATIONAL_HTML: &str = include_str!("../fixtures/presentational.html");
 const GOLDEN_TTY: &str = include_str!("../goldens/presentational.tty.txt");
 const GOLDEN_PNG: &[u8] = include_bytes!("../goldens/presentational.png");
+const PRE_LODESTONE_PNG: &[u8] = include_bytes!("../goldens/presentational.pre-lodestone.png");
 const COLS: usize = 80;
 const PNG_VIEWPORT_WIDTH: u32 = 800;
 
@@ -100,11 +101,29 @@ fn presentational_tty_dump_shows_centered_heading_and_right_aligned_paragraph() 
 
 #[test]
 fn presentational_fixture_png_matches_golden_pixels() {
-    let actual_bytes = render_png(PRESENTATIONAL_HTML);
+    let path = std::env::temp_dir().join(format!("stele-presentational-{}.png", std::process::id()));
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_stele"))
+        .args(["--headless", "--dump-png", "fixtures/presentational.html"])
+        .arg(&path)
+        .output()
+        .expect("run stele --dump-png");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let actual_bytes = std::fs::read(&path).expect("read rendered fixture");
+    std::fs::remove_file(path).unwrap();
     let (aw, ah, apx) = decode(&actual_bytes);
     let (gw, gh, gpx) = decode(GOLDEN_PNG);
+    assert_eq!(aw, PNG_VIEWPORT_WIDTH);
     assert_eq!((aw, ah), (gw, gh), "rendered PNG dimensions changed from the PROPOSED golden");
     assert_eq!(apx, gpx, "rendered PNG pixels changed from the PROPOSED golden (goldens/presentational.png)");
+}
+
+#[test]
+fn presentational_fixture_pre_lodestone_pixels_are_preserved() {
+    let actual_bytes = render_png(PRESENTATIONAL_HTML);
+    let (aw, ah, apx) = decode(&actual_bytes);
+    let (gw, gh, gpx) = decode(PRE_LODESTONE_PNG);
+    assert_eq!((aw, ah), (gw, gh), "historical PNG dimensions changed");
+    assert_eq!(apx, gpx, "historical PNG pixels changed");
 }
 
 #[test]

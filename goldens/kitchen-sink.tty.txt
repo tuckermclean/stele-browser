@@ -17,9 +17,7 @@ Lists
      1. First ordered item
      2. Second ordered item
 
-
   A blockquote: set apart from the surrounding text, per 1996 convention.
-
 
 
  preformatted   text
@@ -33,13 +31,13 @@ Line two, after an explicit break.
 Table
 
 
-┌Item───┌Qty─┌Notes──────┐
-┌───────┌────┌───────────┐
-│Widget └4───└Blue───────┘
-│       ┌2───┌Red────────┐
-└───────└────└───────────┘
-┌Gadget──────┌Backorder──┐
-└────────────└───────────┘
+┌Item───┌Qty──┌Notes─────┐
+┌───────┌─────┌──────────┐
+│Widget └4────└Blue──────┘
+│       ┌2────┌Red───────┐
+└───────└─────└──────────┘
+┌Gadget───────┌Backorder─┐
+└─────────────└──────────┘
 Form
 
 
@@ -71,8 +69,8 @@ Flexbox
    space.
 
 
-Disclosure & Noscript
 
+Disclosure & Noscript
 
 > Collapsed section (click to expand)
 v Expanded section (already open)

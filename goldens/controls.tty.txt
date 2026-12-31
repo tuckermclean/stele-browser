@@ -9,8 +9,7 @@
  Nothing here is a fabricated word Stele invented on the author's behalf.
 
 
- Icon button (aria-label only, no text, no form, NOT a submit button): [ Theme
- ]
+ Icon button (aria-label only, no text, no form, NOT a submit button): [ Theme ]
 
 
  Text-labeled button (own text content wins): [ Save ]

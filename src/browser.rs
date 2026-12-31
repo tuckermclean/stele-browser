@@ -44,7 +44,7 @@ use crate::dom::{Dom, Element, Node, NodeId};
 use crate::dom_util;
 use crate::fetch::{Request, Url};
 use crate::form;
-use crate::layout::{Fragment, Interactive, Size};
+use crate::layout::{Fragment, Size};
 use crate::style::computed::Display;
 use crate::style::ComputedStyle;
 use crate::surface::Color;
@@ -106,7 +106,15 @@ pub struct Page {
     dom: Dom,
 }
 
+pub use crate::layout::Interactive;
+
 impl Page {
+    /// The terminal consumes a projection of a completed Lodestone page.
+    /// Keep form metadata so host-side GET and POST handling works after closing it.
+    pub fn from_grid(url: Url, grid: TextGrid, focusables: Vec<Focusable>, dom: Dom) -> Page {
+        Page { url, grid, focusables, dom }
+    }
+
     /// Build a `Page` from an already fetched+parsed+cascaded+laid-out
     /// document. `dom`/`styles` are needed only to resolve `FormControl`
     /// focusables back to real `NodeId`s (see the module doc comment);
@@ -1378,6 +1386,11 @@ impl History {
     /// doc comment.
     pub fn current(&self) -> &Url {
         self.stack.last().expect("History::stack is never empty")
+    }
+
+    /// Follow a redirect on traversal or reload without branching the stack.
+    pub fn replace_current(&mut self, url: Url) {
+        *self.stack.last_mut().expect("History::stack is never empty") = url;
     }
 
     /// A new navigation abandons whatever `forward` history existed —

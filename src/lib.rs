@@ -29,6 +29,7 @@ pub mod frames;
 pub mod img;
 pub mod images;
 pub mod layout;
+pub mod lodestone_host;
 pub mod session;
 pub mod style;
 pub mod stylesheets;
