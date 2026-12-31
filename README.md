@@ -47,6 +47,12 @@ the real invocation also needs a load-bearing `RUSTFLAGS` line — the unwind sh
 `-Cpanic=immediate-abort`, which must reach the `-Zbuild-std` core build — and omitting
 it yields a broken or fatter binary. accept.sh's header explains each flag.)
 
+Use the canonical `RUSTC` wrapper for the i486 release. It selects the scalar
+Adler-32 checksum for PNGs. Early DX2 processors trap on the runtime CPU probe
+even though QEMU's 486 accepts it. A1 checks the shipped code with `objdump`.
+Start with a fresh target directory when the wrapper changes, since Cargo can
+reuse artifacts from a previous wrapper.
+
 Run `sh engine/prepare.sh` from a fresh checkout before Cargo. This applies the Stele adapter
 to the locked Lodestone revision. Pass a local Git mirror as its optional argument.
 

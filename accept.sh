@@ -38,8 +38,10 @@
 #     -Zjson-target-spec   # this nightly gates .json target specs behind it
 # ci/rustc-unstable-options.sh adds -Zunstable-options to cargo-auditable's own
 # `rustc --print=cfg --target=<json>` query (set STELE_REAL_RUSTC to pick the
-# real rustc). `./accept.sh --attest-only` then runs the three A6 attestation
-# checks against that build.
+# real rustc). The wrapper also selects scalar simd-adler32 on i486 so the
+# PNG compressor never executes CPUID on a DX2. Rebuild that dependency from
+# a clean target directory after changing the wrapper. The three A6 attestation
+# checks run with `./accept.sh --attest-only` against that build.
 # -Cpanic=immediate-abort (packet size-squeeze-floppy) drops std's formatted-
 # panic-message machinery from the release binary — panic=abort never
 # unwinds to read that message anyway, so this is pure fat-trim, not a
