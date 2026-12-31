@@ -543,7 +543,7 @@
      l->dirty=0;
 --- a/core/css-generated.c
 +++ b/core/css-generated.c
-@@ -30453,29 +30453,40 @@
+@@ -30453,29 +30453,46 @@
      "img[align=left i] { margin-right: 3px; }\n"
      "img[align=right i] { margin-left: 3px; }\n";
 
@@ -588,7 +588,13 @@
 +            "button:empty[title]::before { content: attr(title); }"
 +            "button:empty[aria-label]::before { content: attr(aria-label); }"
 +            "button:empty[value]::before { content: attr(value); }";
-+        char *css = g_strconcat(kUa, buttons, quirks ? kUaQuirks : "", headings,
++        /* Native button faces extend above the glyph box. Reserve one
++         * eighth of an em before them so a wrap cannot cut the descenders
++         * in the preceding line. Authors can still set their own margin. */
++        const char *native = grid ? "" :
++            "button, input:is([type=submit i],[type=reset i],[type=button i])"
++            "{ margin-block-start: 0.125em; }";
++        char *css = g_strconcat(kUa, buttons, native, quirks ? kUaQuirks : "", headings,
 +                                grid ? terminal : "", NULL);
          g_sel_internal_attrs = TRUE;
 -        standard = ns_css_stylesheet_parse(kUa, -1);
@@ -602,7 +608,7 @@
  }
 
  /* Approximates line-height: normal as 1.4375 times the font size. */
-@@ -37206,12 +37217,14 @@
+@@ -37206,12 +37223,14 @@
      ns_css_stylesheet_cache_drop();
      if(g_style_text_memo)g_hash_table_remove_all(g_style_text_memo);
      /* Keep only the standard built-in rules across browser navigations. */
