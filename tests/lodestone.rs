@@ -118,6 +118,30 @@ mod host {
     }
 
     #[test]
+    fn redirect_replaces_only_the_current_history_destination() {
+        use stele::browser::History;
+        use stele::fetch::Url;
+
+        let first = Url::new("https://example.org/first");
+        let final_url = Url::new("https://example.org/final");
+        let last = Url::new("https://example.org/last");
+        let mut history = History::new(first.clone());
+        history.navigate(Url::new("https://example.org/redirect"));
+        history.navigate(last.clone());
+        assert!(history.back());
+        history.replace_current(final_url.clone());
+        assert_eq!(history.current(), &final_url);
+        assert!(history.back());
+        assert_eq!(history.current(), &first);
+        assert!(!history.back(), "the redirect must not add an entry");
+        assert!(history.forward());
+        assert_eq!(history.current(), &final_url);
+        assert!(history.forward(), "a redirect must preserve forward history");
+        assert_eq!(history.current(), &last);
+        assert!(!history.forward());
+    }
+
+    #[test]
     fn redirects_set_the_asset_base_and_missing_images_are_recoverable() {
         use std::io::{BufRead, BufReader, Write};
         use std::net::TcpListener;
@@ -331,4 +355,36 @@ fn single_row_select_paints_only_the_selected_option() {
     fs::remove_dir(dir).unwrap();
     assert!(green != changed_selected, "the selected option must be visible");
     assert!(green == changed_hidden, "a closed single-row select leaked the next option");
+}
+
+#[test]
+fn png_stats_report_css_counts_and_lodestone_timings_on_stderr() {
+    let dir = std::env::temp_dir().join(format!("stele-r11-png-stats-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("stats.html");
+    let output = dir.join("stats.png");
+    fs::write(
+        &source,
+        "<!doctype html><style>p { unknown-one: 1; color: red; unknown-two: 2; } @import url(unused.css);</style><p>hi</p>",
+    )
+    .unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_stele"))
+        .args(["--headless", "--dump-png"])
+        .arg(&source)
+        .arg(&output)
+        .arg("--stats")
+        .output()
+        .unwrap();
+    let report = String::from_utf8_lossy(&result.stderr);
+    assert!(result.status.success(), "{report}");
+    assert!(result.stdout.is_empty());
+    assert!(fs::read(&output).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"));
+    fs::remove_file(source).unwrap();
+    fs::remove_file(output).unwrap();
+    fs::remove_dir(dir).unwrap();
+    assert!(report.lines().any(|line| line.starts_with("lodestone page=1 ")
+        && line.contains("preview_us=") && line.contains("paint_us=")), "{report}");
+    assert!(report.lines().any(|line| line ==
+        "stele --stats: 2 ignored declarations, 1 ignored at-rule, 0 media blocks, 0 missing glyphs"
+    ), "{report}");
 }
