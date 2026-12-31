@@ -18,9 +18,20 @@ pub(super) fn write_lodestone_png(
     stats: bool,
     no_bg_images: bool,
 ) -> Result<(), String> {
+    let mut counts = super::StatsCounts::default();
     let surface = render(
         source,
-        open_opts,
+        |source, width, height, no_bg| {
+            stele::lodestone_host::open_with_source(source, width, height, no_bg, |bytes| {
+                if stats {
+                    let dom = stele::dom::parser::parse(&String::from_utf8_lossy(bytes));
+                    let sheets = stele::style::collect_author_sheets_for_viewport(
+                        &dom, width as f32, stele::style::ColorScheme::Light,
+                    );
+                    counts = super::aggregate_stats(&sheets);
+                }
+            })
+        },
         DEFAULT_PNG_WIDTH,
         chrome,
         viewport_height,
@@ -28,6 +39,9 @@ pub(super) fn write_lodestone_png(
         stats,
         no_bg_images,
     )?;
+    if stats {
+        eprintln!("{}", super::format_stats_line(counts, stele::text::translit::missing_glyph_count()));
+    }
     std::fs::write(path, raster::encode_png(&surface)).map_err(|e| e.to_string())
 }
 
@@ -50,7 +64,7 @@ pub(super) fn render_fb_surface_opts(
 
 fn render(
     source: &str,
-    open: fn(&str, u32, u32, bool) -> Result<View<'static>, String>,
+    open: impl FnOnce(&str, u32, u32, bool) -> Result<View<'static>, String>,
     width: u32,
     chrome: bool,
     viewport_height: Option<u32>,
@@ -128,6 +142,11 @@ fn render(
     if stats {
         let paint = started.elapsed();
         let bytes = view.document_mut().sample_memory();
+        // Count document text once, independently of overlapping capture bands.
+        stele::text::translit::reset_missing_glyph_count();
+        for run in lodestone::projection::text_runs(&view)? {
+            let _ = stele::text::translit::resolve(&run.text);
+        }
         eprintln!(
             "lodestone page=1 preview_us={} paint_us={} cache_bytes={bytes}",
             preview.as_micros(),

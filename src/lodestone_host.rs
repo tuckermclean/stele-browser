@@ -32,11 +32,23 @@ pub fn open_opts(
     height: u32,
     no_bg_images: bool,
 ) -> Result<View<'static>, String> {
+    open_with_source(source, width, height, no_bg_images, |_| {})
+}
+
+/// Expose the fetched document once to optional CLI diagnostics before it
+/// moves into the engine. This keeps remote loads and cookie effects singular.
+pub fn open_with_source(
+    source: &str,
+    width: u32,
+    height: u32,
+    no_bg_images: bool,
+    inspect: impl FnOnce(&[u8]),
+) -> Result<View<'static>, String> {
     Session {
         no_bg_images,
         ..Session::default()
     }
-    .open(source, width, height)
+    .open_file_or_url(source, width, height, false, inspect)
 }
 
 pub fn open_framebuffer(
@@ -49,7 +61,7 @@ pub fn open_framebuffer(
         no_bg_images,
         ..Session::default()
     }
-    .open_file_or_url(source, width, height, true)
+    .open_file_or_url(source, width, height, true, |_| {})
 }
 
 /// Use the same embedded type strikes for document layout and framebuffer
@@ -96,7 +108,7 @@ fn page_fonts() -> lodestone::PageFonts {
 
 impl Session {
     pub fn open(&self, source: &str, width: u32, height: u32) -> Result<View<'static>, String> {
-        self.open_file_or_url(source, width, height, false)
+        self.open_file_or_url(source, width, height, false, |_| {})
     }
 
     fn open_file_or_url(
@@ -105,6 +117,7 @@ impl Session {
         width: u32,
         height: u32,
         framebuffer: bool,
+        inspect: impl FnOnce(&[u8]),
     ) -> Result<View<'static>, String> {
         let url = Url::new(source);
         let url = if url.scheme().is_empty() {
@@ -114,6 +127,7 @@ impl Session {
             url
         };
         let response = self.request(&Request::get(url))?;
+        inspect(&response.body);
         if framebuffer {
             let dom = crate::dom::parser::parse(&String::from_utf8_lossy(&response.body));
             if crate::frames::find_frameset(&dom).is_some() {
@@ -153,14 +167,7 @@ impl Session {
         }
     }
 
-    /// The previous live view must be dropped before committing the response.
-    pub fn open_response(
-        &self,
-        response: Response,
-        width: u32,
-        height: u32,
-        fonts: lodestone::PageFonts,
-    ) -> Result<View<'static>, String> {
+    pub fn check_document(response: &Response) -> Result<(), String> {
         let disposition = response.header("content-disposition").unwrap_or_default();
         if disposition
             .split(';')
@@ -171,6 +178,18 @@ impl Session {
         {
             return Err("attachment requires a download".into());
         }
+        Ok(())
+    }
+
+    /// The previous live view must be dropped before committing the response.
+    pub fn open_response(
+        &self,
+        response: Response,
+        width: u32,
+        height: u32,
+        fonts: lodestone::PageFonts,
+    ) -> Result<View<'static>, String> {
+        Self::check_document(&response)?;
         let base = response.final_url;
         let local = if base.scheme() == "file" {
             let path = Path::new(&base.path())

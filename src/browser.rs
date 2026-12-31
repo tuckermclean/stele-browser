@@ -1388,6 +1388,11 @@ impl History {
         self.stack.last().expect("History::stack is never empty")
     }
 
+    /// Follow a redirect on traversal or reload without branching the stack.
+    pub fn replace_current(&mut self, url: Url) {
+        *self.stack.last_mut().expect("History::stack is never empty") = url;
+    }
+
     /// A new navigation abandons whatever `forward` history existed —
     /// see the field's own doc comment.
     pub fn navigate(&mut self, url: Url) {

@@ -34,7 +34,7 @@ type Position = (i32, i32);
 type Page = View<'static>;
 
 enum Command {
-    Open(Request, Size, Position, lodestone::PageFonts),
+    Open(Request, Size, Position, lodestone::PageFonts, usize),
     Resize(Size),
     Input(Event),
 }
@@ -53,7 +53,7 @@ enum Update {
     Frame(Canvas, Position, bool, Url),
     Quit,
     Navigate(Request),
-    Status(String),
+    Status(String, bool),
 }
 
 struct Worker {
@@ -69,6 +69,7 @@ impl Worker {
         let mut page: Option<Page> = None;
         let mut images = false;
         let mut id = 0;
+        let mut page_id = 0;
         let mut effective = Url::new("");
         loop {
             let command = if images {
@@ -91,15 +92,22 @@ impl Worker {
                 continue;
             }
             let result = match command {
-                Some((_, Command::Open(req, (w, h), (x, y), fonts))) => {
+                Some((_, Command::Open(req, (w, h), (x, y), fonts, displayed))) => {
                     images = false;
-                    // A fetch error must never let an old document answer a new
-                    // generation's resize or pointer event.
-                    page.take();
+                    // A superseded, never-displayed document cannot safely
+                    // handle events for the canvas still visible in chrome.
+                    if displayed != page_id {
+                        page.take();
+                    }
                     session.request(&req).and_then(|response| {
                         if id != self.latest.load(Ordering::Acquire) {
                             return Ok(None);
                         }
+                        // Keep the old document through transport errors.
+                        // The engine lease must be released before parsing.
+                        Session::check_document(&response)?;
+                        page.take();
+                        page_id = id;
                         effective = response.final_url.clone();
                         let mut next = session.open_response(response, w, h, fonts)?;
                         next.document_mut().sample_memory();
@@ -114,6 +122,7 @@ impl Worker {
                 }
                 Some((_, Command::Resize((w, h)))) => {
                     let Some(view) = &mut page else { continue };
+                    images = true;
                     view.resize(w, h).map(|_| None).map_err(|e| e.to_string())
                 }
                 Some((_, Command::Input(event))) => {
@@ -134,7 +143,11 @@ impl Worker {
                             continue;
                         }
                         Ok(Action::Idle) => continue,
-                        Ok(Action::Redraw) => Ok(None),
+                        Ok(Action::Redraw) => {
+                            // Scroll and zoom can expose previously invisible images.
+                            images = true;
+                            Ok(None)
+                        }
                         Ok(Action::Follow(href)) => follow(view.document().base(), &href).map(Some),
                         Ok(Action::Submit(form)) => submit(view.document().base(), form).map(Some),
                         Ok(Action::InvalidForm) => Err("Check form fields".into()),
@@ -159,7 +172,7 @@ impl Worker {
             let update = match result {
                 Err(e) => {
                     images = false;
-                    Update::Status(e)
+                    Update::Status(e, page.is_some())
                 }
                 Ok(Some(req)) => Update::Navigate(req),
                 Ok(None) => {
@@ -178,7 +191,7 @@ impl Worker {
                         }
                         Err(e) => {
                             images = false;
-                            Update::Status(e.to_string())
+                            Update::Status(e.to_string(), false)
                         }
                     }
                 }
@@ -234,6 +247,7 @@ struct Shell {
     status: String,
     loading: bool,
     frame: Option<Canvas>,
+    displayed: usize,
     latest: Arc<AtomicUsize>,
     tx: Sender<(usize, Command)>,
 }
@@ -241,7 +255,7 @@ struct Shell {
 impl Shell {
     fn send(&self, command: Command) -> Result<(), String> {
         // A click on a blank/loading viewport must not be replayed on new content.
-        if matches!(command, Command::Input(_)) && self.frame.is_none() {
+        if matches!(command, Command::Input(_)) && (self.frame.is_none() || self.pending.is_some()) {
             return Ok(());
         }
         self.tx
@@ -257,7 +271,6 @@ impl Shell {
             Visit::Reload => self.offset,
         };
         self.pending = Some(visit);
-        self.frame = None;
         self.edit.blur();
         self.loading = true;
         self.status = "Loading...".into();
@@ -265,7 +278,7 @@ impl Shell {
         self.first_us = None;
         self.latest.fetch_add(1, Ordering::AcqRel);
         let fonts = page_fonts(&mut self.conn, self.stats);
-        self.send(Command::Open(request, self.size(), offset, fonts))
+        self.send(Command::Open(request, self.size(), offset, fonts, self.displayed))
     }
 
     fn size(&self) -> Size {
@@ -289,13 +302,16 @@ impl Shell {
                 self.forward.push(self.offset);
                 self.back.pop();
                 self.history.back();
+                self.history.replace_current(url);
             }
             Some(Visit::Forward) => {
                 self.back.push(self.offset);
                 self.forward.pop();
                 self.history.forward();
+                self.history.replace_current(url);
             }
-            Some(Visit::Reload) | None => {}
+            Some(Visit::Reload) => self.history.replace_current(url),
+            None => {}
         }
     }
 
@@ -417,6 +433,7 @@ pub(super) fn run(
         status: String::new(),
         loading: true,
         frame: None,
+        displayed: 0,
         latest,
         tx,
     };
@@ -452,6 +469,9 @@ pub(super) fn run(
                         if (canvas.width(), canvas.height()) != shell.size() {
                             continue;
                         }
+                        if shell.pending.is_some() {
+                            shell.displayed = tag;
+                        }
                         shell.commit(url);
                         frame = true;
                         shell.offset = offset;
@@ -460,7 +480,11 @@ pub(super) fn run(
                         shell.status = if more { "Loading images..." } else { "Done" }.into();
                     }
                     Update::Navigate(req) => shell.navigate(req)?,
-                    Update::Status(message) => {
+                    Update::Status(message, live) => {
+                        if !live {
+                            shell.frame = None;
+                            shell.displayed = 0;
+                        }
                         shell.pending = None;
                         shell.loading = false;
                         shell.status = message;
