@@ -314,17 +314,16 @@ pub fn submit(base: &str, form: Submission) -> Result<Request, String> {
         ));
         req.body = form.encoded;
     } else {
-        let mut url = req
-            .url
-            .as_str()
-            .split('?')
-            .next()
-            .unwrap_or_default()
-            .to_owned();
+        // A fragment may itself contain '?'. Replace only the action
+        // query and keep the destination anchor after the submitted fields.
+        let action = req.url.as_str();
+        let (resource, fragment) = action.split_at(action.find('#').unwrap_or(action.len()));
+        let mut url = resource.split('?').next().unwrap_or_default().to_owned();
         if !form.encoded.is_empty() {
             url.push('?');
             url.push_str(std::str::from_utf8(&form.encoded).map_err(|_| "invalid form encoding")?);
         }
+        url.push_str(fragment);
         req.url = Url::new(url);
     }
     Ok(req)
