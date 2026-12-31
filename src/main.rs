@@ -2219,7 +2219,9 @@ fn main() {
     }
 
     let args = parse_args(&argv);
-    lodestone::projection::prefer_dark(args.color_scheme == style::ColorScheme::Dark);
+    lodestone::projection::set_color_scheme(
+        args.color_scheme_given.then_some(args.color_scheme == style::ColorScheme::Dark),
+    );
     if let Some(source) = args.x11 {
         // Explicit `--x11` is a direct request for the GUI shell -- a
         // connect failure here is a loud, non-zero-exit error, NOT a

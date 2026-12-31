@@ -1,15 +1,17 @@
 --- a/core/engine.c
 +++ b/core/engine.c
-@@ -138,9 +138,19 @@
+@@ -138,9 +138,21 @@
  }
  #include "images.inc"
 
 +static int stele_backgrounds = 1;
++static int stele_color_scheme = -1;
 +
 +void stele_preferences(int backgrounds, int dark)
 +{
 +    stele_backgrounds = backgrounds;
-+    ns_css_set_color_scheme(dark ? NS_CSS_COLOR_SCHEME_DARK : NS_CSS_COLOR_SCHEME_LIGHT);
++    stele_color_scheme = dark;
++    ns_css_set_color_scheme(dark > 0 ? NS_CSS_COLOR_SCHEME_DARK : NS_CSS_COLOR_SCHEME_LIGHT);
 +}
 +
  ns_image *
@@ -20,7 +22,7 @@
      if (cache->defer_backgrounds)
          return m25_image_placeholder(cache, key);
      return image_cache_fetch_now(cache, key);
-@@ -358,8 +368,8 @@
+@@ -358,8 +370,8 @@
      }
      m13_resource marker = {0};
      d->cache.fetch(d->cache.ctx, 5, base, &marker);
@@ -31,7 +33,7 @@
      if(walk.classes)g_hash_table_destroy(walk.classes);
      if(walk.ids)g_hash_table_destroy(walk.ids);
      for(unsigned i=0;i<walk.cached_count;i++){g_free(walk.cached[i].url);g_free(walk.cached[i].layer);}
-@@ -560,7 +570,7 @@
+@@ -560,7 +572,7 @@
      ns_css_set_container_map(NULL);
      if(last)g_hash_table_destroy(last);
      if(d->profile)fprintf(stderr,"M27 PROFILE cascade_us=%llu layout_us=%llu\n",(unsigned long long)cascade_time,(unsigned long long)layout_time);
@@ -40,7 +42,7 @@
  }
  /* Opt-in geometry trace. One entry per principal element box, including
   * inline atomics. Stable element-only sibling paths match a DOM snapshot. */
-@@ -822,8 +832,8 @@
+@@ -822,8 +834,8 @@
  {
      d->risk_count = d->local_effects = d->global_effects = 0;
      d->scroll_reuse=scan_box(d,d->root,0,NULL,0,0);
@@ -51,7 +53,22 @@
      extern double m32_layout_right(const ns_box *, double, gboolean *);
      d->nested_scroll = FALSE;
      double right = m32_layout_right(d->root, d->layout_width, &d->nested_scroll);
-@@ -2354,10 +2364,25 @@
+@@ -921,6 +933,14 @@
+     free(source);
+     if(!d->dom)goto fail;
+     ns_node_own_strings_deep(d->dom);ns_node_attach_backing(d->dom,NULL,NULL);
++    if (stele_color_scheme >= 0) {
++        ns_node *root = (ns_node *)m37_child_tag(d->dom, NS_TAG_HTML);
++        if (root) {
++            const char *mode = stele_color_scheme ? "dark" : "light";
++            ns_element_set_attr(root, "data-theme", mode);
++            ns_element_set_attr(root, "data-mode", mode);
++        }
++    }
+     ns_css_set_viewport(d->layout_width,d->layout_height);ns_paint_register_font_oracle();
+     ns_css_relayout_enter();ns_css_set_doc_base(base);ns_css_style_element_cache_begin();
+     GPtrArray *sheets=g_ptr_array_new();collect(d,sheets,base);
+@@ -2354,10 +2374,25 @@
      return ns_element_get_attr(n,key);
  }
 
@@ -80,7 +97,7 @@
  }
 
  int lode_checked(const ns_node *n) {return ns_input_is_checked(n);}
-@@ -2415,3 +2440,5 @@
+@@ -2415,3 +2450,5 @@
      ns_element_set_attr(node,"data-nd-checked","1");
      m32_edit(d,NULL,NULL,0);
  }

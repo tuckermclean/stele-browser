@@ -394,9 +394,13 @@ pub(super) fn run(
         latest: latest.clone(),
         wake: conn.waker()?,
     };
+    let scheme = lodestone::projection::color_scheme();
     std::thread::Builder::new()
         .name("document".into())
-        .spawn(move || worker.run())?;
+        .spawn(move || {
+            lodestone::projection::set_color_scheme(scheme);
+            worker.run()
+        })?;
     let mut shell = Shell {
         conn,
         history,

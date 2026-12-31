@@ -18,16 +18,20 @@ type Emit =
 type Rect = unsafe extern "C" fn(*mut c_void, usize, i32, i32, u32, u32);
 
 thread_local! {
-    static DARK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static DARK: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
-pub fn prefer_dark(dark: bool) {
+pub fn color_scheme() -> Option<bool> {
+    DARK.get()
+}
+
+pub fn set_color_scheme(dark: Option<bool>) {
     DARK.set(dark);
 }
 
 // Called after acquiring the engine lease, before the first cascade.
 pub(crate) unsafe fn apply_preferences(backgrounds: bool) {
-    unsafe { stele_preferences(backgrounds.into(), DARK.get().into()) };
+    unsafe { stele_preferences(backgrounds.into(), DARK.get().map_or(-1, i32::from)) };
 }
 
 unsafe extern "C" {
