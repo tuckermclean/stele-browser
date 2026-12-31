@@ -267,7 +267,7 @@ jobs:
       - name: Install qemu-user (A4 — execute the i486 binary)
         run: |
           sudo apt-get update
-          sudo apt-get install -y qemu-user file
+          sudo apt-get install -y qemu-user file binutils
 
       - name: Download i486 binary
         uses: actions/download-artifact@v4

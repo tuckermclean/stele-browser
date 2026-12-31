@@ -182,6 +182,11 @@ else
   else
     bad "$line"
   fi
+  if line="$(ci/check-dx2.sh "$BIN")"; then
+    pass "$line"
+  else
+    bad "$line"
+  fi
 fi
 
 # ---------------------------------------------------------------------------
