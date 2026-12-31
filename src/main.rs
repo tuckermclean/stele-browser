@@ -2689,7 +2689,9 @@ mod tests {
         // same rationale as dump_text's own
         // `color_scheme_default_does_not_stamp_and_matches_the_pre_t1b_golden_path`.
         let via_opts = dump_png_opts("fixtures/basic.html", false, style::ColorScheme::Light, false, None, None);
-        let golden: &[u8] = include_bytes!("../goldens/basic.png");
+        // This explicitly pins the historical pre-color-scheme painter. The
+        // production CLI reference also contains the UA link underline.
+        let golden: &[u8] = include_bytes!("../goldens/basic-pre-lodestone.png");
         assert_eq!(via_opts.as_slice(), golden, "the default (unstamped, Light) PNG path must not have changed");
     }
 
