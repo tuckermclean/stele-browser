@@ -37,8 +37,16 @@ pub(crate) unsafe fn apply_preferences(backgrounds: bool) {
 unsafe extern "C" {
     fn stele_preferences(backgrounds: i32, dark: i32);
     fn stele_text_runs(visit: Emit, context: *mut c_void, terminal: i32, rule: Option<Rect>);
+    fn stele_capture_origin(y: i32);
     fn stele_content_height() -> u32;
     fn stele_controls(visit: Rect, context: *mut c_void);
+}
+
+/// Keep fixed elements attached to the first scroll position during a
+/// multi-band capture. Opening the next document resets this preference.
+pub fn capture_origin(_view: &mut View<'_>, y: i32) {
+    // SAFETY: the exclusive borrow owns the current document.
+    unsafe { stele_capture_origin(y) }
 }
 
 /// Bottom of the laid-out boxes, excluding any blank viewport tail.

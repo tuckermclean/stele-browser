@@ -14,7 +14,6 @@ use std::path::Path;
 
 use stele::backend::address_edit::AddressEdit;
 use stele::backend::chrome;
-#[cfg(test)]
 use stele::backend::raster;
 #[cfg(test)]
 use stele::backend::tty;
@@ -31,8 +30,9 @@ use stele::layout::{self, Size};
 use stele::style;
 #[cfg(test)]
 use stele::style::cascade;
+use stele::surface::{Color, MemSurface};
 #[cfg(test)]
-use stele::surface::{Color, MemSurface, Rect, Surface};
+use stele::surface::{Rect, Surface};
 #[cfg(test)]
 use stele::text::translit;
 
@@ -778,7 +778,6 @@ fn dump_text_opts(source: &str, cols: usize, scheme: style::ColorScheme, stamp: 
 /// raster image — a 1x1 blank canvas is the smallest well-formed PNG this
 /// module ever needs to produce, and `raster::encode_png` itself keys off
 /// exactly this same "1x1 white" fallback for a zero-dimension surface).
-#[cfg(test)]
 fn blank_png() -> Vec<u8> {
     raster::encode_png(&MemSurface::new(1, 1, Color::WHITE))
 }

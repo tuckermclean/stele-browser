@@ -32,7 +32,7 @@ pub fn open_opts(
     height: u32,
     no_bg_images: bool,
 ) -> Result<View<'static>, String> {
-    open_with_source(source, width, height, no_bg_images, |_| {})
+    open_with_source(source, width, height, no_bg_images, |_| Ok(()))
 }
 
 /// Expose the fetched document once to optional CLI diagnostics before it
@@ -42,7 +42,7 @@ pub fn open_with_source(
     width: u32,
     height: u32,
     no_bg_images: bool,
-    inspect: impl FnOnce(&[u8]),
+    inspect: impl FnOnce(&[u8]) -> Result<(), String>,
 ) -> Result<View<'static>, String> {
     Session {
         no_bg_images,
@@ -61,7 +61,7 @@ pub fn open_framebuffer(
         no_bg_images,
         ..Session::default()
     }
-    .open_file_or_url(source, width, height, true, |_| {})
+    .open_file_or_url(source, width, height, true, |_| Ok(()))
 }
 
 /// Use the same embedded type strikes for document layout and framebuffer
@@ -108,7 +108,7 @@ fn page_fonts() -> lodestone::PageFonts {
 
 impl Session {
     pub fn open(&self, source: &str, width: u32, height: u32) -> Result<View<'static>, String> {
-        self.open_file_or_url(source, width, height, false, |_| {})
+        self.open_file_or_url(source, width, height, false, |_| Ok(()))
     }
 
     fn open_file_or_url(
@@ -117,7 +117,7 @@ impl Session {
         width: u32,
         height: u32,
         framebuffer: bool,
-        inspect: impl FnOnce(&[u8]),
+        inspect: impl FnOnce(&[u8]) -> Result<(), String>,
     ) -> Result<View<'static>, String> {
         let url = Url::new(source);
         let url = if url.scheme().is_empty() {
@@ -127,7 +127,7 @@ impl Session {
             url
         };
         let response = self.request(&Request::get(url))?;
-        inspect(&response.body);
+        inspect(&response.body)?;
         if framebuffer {
             let dom = crate::dom::parser::parse(&String::from_utf8_lossy(&response.body));
             if crate::frames::find_frameset(&dom).is_some() {

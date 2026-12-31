@@ -18,18 +18,30 @@ pub(super) fn write_lodestone_png(
     stats: bool,
     no_bg_images: bool,
 ) -> Result<(), String> {
+    // Full documents have a one-pixel failure surface. A requested viewport
+    // or chrome capture must deliver its promised dimensions or fail.
+    let full_page = viewport_height.is_none() && !chrome;
+    let mut loaded = false;
     let mut counts = super::StatsCounts::default();
     let surface = render(
         source,
         |source, width, height, no_bg| {
             stele::lodestone_host::open_with_source(source, width, height, no_bg, |bytes| {
-                if stats {
+                let possible_frames = bytes.windows(9).any(|part| part.eq_ignore_ascii_case(b"<frameset"));
+                if stats || possible_frames {
                     let dom = stele::dom::parser::parse(&String::from_utf8_lossy(bytes));
-                    let sheets = stele::style::collect_author_sheets_for_viewport(
-                        &dom, width as f32, stele::style::ColorScheme::Light,
-                    );
-                    counts = super::aggregate_stats(&sheets);
+                    if stele::frames::find_frameset(&dom).is_some() {
+                        return Err("frameset has no single page surface".into());
+                    }
+                    if stats {
+                        let sheets = stele::style::collect_author_sheets_for_viewport(
+                            &dom, width as f32, stele::style::ColorScheme::Light,
+                        );
+                        counts = super::aggregate_stats(&sheets);
+                    }
                 }
+                loaded = true;
+                Ok(())
             })
         },
         DEFAULT_PNG_WIDTH,
@@ -38,11 +50,17 @@ pub(super) fn write_lodestone_png(
         fragment,
         stats,
         no_bg_images,
-    )?;
+    );
     if stats {
-        eprintln!("{}", super::format_stats_line(counts, stele::text::translit::missing_glyph_count()));
+        let missing = if loaded { stele::text::translit::missing_glyph_count() } else { 0 };
+        eprintln!("{}", super::format_stats_line(counts, missing));
     }
-    std::fs::write(path, raster::encode_png(&surface)).map_err(|e| e.to_string())
+    let bytes = match surface {
+        Ok(surface) => raster::encode_png(&surface),
+        Err(_) if full_page && !loaded => super::blank_png(),
+        Err(e) => return Err(e),
+    };
+    std::fs::write(path, bytes).map_err(|e| e.to_string())
 }
 
 pub(super) fn render_fb_surface_opts(
@@ -93,7 +111,7 @@ fn render(
     // Lodestone limits a *single* viewport to 4096 rows and 3840×2160 pixels.
     // Keep the backing store small on the 486 even for full-page captures.
     let band = page_height
-        .min(CHROME_WINDOW_HEIGHT)
+        .min(if fixed.is_some() { 4096 } else { CHROME_WINDOW_HEIGHT })
         .min(3840 * 2160 / width);
     let _guard = stele::lodestone_host::render_guard();
     let mut view = open(source, width, band, no_bg_images)?;
@@ -179,6 +197,7 @@ fn paint_bands(
 ) -> Result<(), String> {
     let width = surface.size().0 as usize;
     let (x, start) = view.document().offset();
+    lodestone::projection::capture_origin(view, start);
     let mut copied = 0;
     while copied < rows {
         let target = start.saturating_add(copied as i32);
