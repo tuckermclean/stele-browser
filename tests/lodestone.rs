@@ -272,3 +272,38 @@ fn collapsed_table_spans_share_one_terminal_border() {
         }
     }
 }
+
+#[test]
+fn single_row_select_paints_only_the_selected_option() {
+    let dir = std::env::temp_dir().join(format!("stele-r11-select-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("select.html");
+    let output = dir.join("select.png");
+    let render = |chosen: &str, following: &str| {
+        let html = format!(
+            "<!doctype html><form><select><option>Red</option>\
+             <option selected>{chosen}</option><option>{following}</option></select></form>"
+        );
+        fs::write(&source, html).unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_stele"))
+            .args(["--headless", "--dump-png"])
+            .arg(&source)
+            .arg(&output)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        let mut reader = png::Decoder::new(fs::File::open(&output).unwrap()).read_info().unwrap();
+        let mut bytes = vec![0; reader.output_buffer_size()];
+        let info = reader.next_frame(&mut bytes).unwrap();
+        bytes.truncate(info.buffer_size());
+        fs::remove_file(&output).unwrap();
+        (info.width, info.height, bytes)
+    };
+    let green = render("Green", "Blue");
+    let changed_hidden = render("Green", "Gold");
+    let changed_selected = render("Amber", "Blue");
+    fs::remove_file(source).unwrap();
+    fs::remove_dir(dir).unwrap();
+    assert!(green != changed_selected, "the selected option must be visible");
+    assert!(green == changed_hidden, "a closed single-row select leaked the next option");
+}
