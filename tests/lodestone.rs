@@ -388,3 +388,72 @@ fn png_stats_report_css_counts_and_lodestone_timings_on_stderr() {
         "stele --stats: 2 ignored declarations, 1 ignored at-rule, 0 media blocks, 0 missing glyphs"
     ), "{report}");
 }
+
+#[test]
+fn headless_png_falls_back_to_white_for_unavailable_pages_but_reports_write_failures() {
+    let dir = std::env::temp_dir().join(format!("stele-r11-fallback-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let output = dir.join("fallback.png");
+    let render = |source: &str, destination: &std::path::Path| {
+        Command::new(env!("CARGO_BIN_EXE_stele"))
+            .args(["--headless", "--dump-png", source])
+            .arg(destination)
+            .arg("--stats")
+            .output()
+            .unwrap()
+    };
+    let absent = dir.join("missing.html");
+    for source in [absent.to_str().unwrap(), "ftp://example.invalid/page", "fixtures/frames.html"] {
+        let result = render(source, &output);
+        let report = String::from_utf8_lossy(&result.stderr);
+        assert!(result.status.success(), "{source}: {report}");
+        assert!(result.stdout.is_empty());
+        assert!(report.lines().any(|line| line ==
+            "stele --stats: 0 ignored declarations, 0 ignored at-rules, 0 media blocks, 0 missing glyphs"),
+            "{source}: {report}");
+        let mut reader = png::Decoder::new(fs::File::open(&output).unwrap()).read_info().unwrap();
+        let mut bytes = vec![0; reader.output_buffer_size()];
+        let info = reader.next_frame(&mut bytes).unwrap();
+        assert_eq!((info.width, info.height), (1, 1), "{source}");
+        assert_eq!(info.color_type, png::ColorType::Rgba);
+        assert_eq!(&bytes[..info.buffer_size()], &[255, 255, 255, 255], "{source}");
+        fs::remove_file(&output).unwrap();
+    }
+    let failed = render(absent.to_str().unwrap(), &dir);
+    assert!(!failed.status.success(), "destination is a directory");
+    assert!(!failed.stderr.is_empty(), "write failure must be reported");
+    fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn screenshot_bands_paint_a_fixed_tile_only_once() {
+    let dir = std::env::temp_dir().join(format!("stele-r11-fixed-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("fixed.html");
+    let output = dir.join("page.png");
+    fs::write(&source, "<!doctype html><style>body{margin:0}main{height:1300px;background:white}aside{position:fixed;top:15px;left:600px;width:20px;height:12px;background:red}</style><main><aside></aside></main>").unwrap();
+    for height in [1300, 1200] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_stele"));
+        cmd.args(["--headless", "--dump-png"]);
+        if height == 1200 {
+            cmd.args(["--viewport-height", "1200"]);
+        }
+        let result = cmd.arg(&source).arg(&output).output().unwrap();
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        let mut reader = png::Decoder::new(fs::File::open(&output).unwrap()).read_info().unwrap();
+        let mut bytes = vec![0; reader.output_buffer_size()];
+        let info = reader.next_frame(&mut bytes).unwrap();
+        fs::remove_file(&output).unwrap();
+        assert_eq!((info.width, info.height), (800, height));
+        assert_eq!(info.color_type, png::ColorType::Rgba);
+        let red: Vec<_> = bytes[..info.buffer_size()].chunks_exact(4).enumerate()
+            .filter(|(_, p)| *p == [255, 0, 0, 255])
+            .map(|(i, _)| (i % 800, i / 800))
+            .collect();
+        let expected: Vec<_> = (15..27).flat_map(|y| (600..620).map(move |x| (x, y))).collect();
+        assert_eq!(red.len(), 240, "fixed tile pixel count at height {height}");
+        assert_eq!(red, expected, "fixed tile coordinates at height {height}");
+    }
+    fs::remove_file(source).unwrap();
+    fs::remove_dir(dir).unwrap();
+}
