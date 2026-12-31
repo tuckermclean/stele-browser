@@ -187,12 +187,21 @@ static void stele_walk_box(stele_walk *walk, ns_box *b, double dx, double dy,
                 | ((b->border.bottom >= 1) << 2) | ((b->border.left >= 1) << 3);
             /* Collapsed cell edges are shared; recover the four sides
              * from the declared style in addition to layout's winning edges. */
+            double width = ns_box_border_width(b);
             if (s && b->kind == NS_BOX_TABLE_CELL) {
                 const ns_box *table = b->parent;
                 while (table && table->kind != NS_BOX_TABLE) table = table->parent;
                 if (table && table->style &&
                     ns_css_keyword_is(ns_style_get(table->style, NS_CSS_BORDER_COLLAPSE), "collapse"))
+                {
                     edges |= 16;
+                    /* Layout zeroes the losing side after computing column
+                     * origins. Include that shared edge before rounding to
+                     * grid columns, even on a spanning cell. */
+                    if (b->border.right == 0 &&
+                        ns_css_keyword_is(ns_style_get(s, NS_CSS_BORDER_RIGHT_STYLE), "solid"))
+                        width += ns_css_length_or(ns_style_get(s, NS_CSS_BORDER_RIGHT_WIDTH), 0);
+                }
                 const ns_css_prop sides[] = { NS_CSS_BORDER_TOP_STYLE, NS_CSS_BORDER_RIGHT_STYLE,
                     NS_CSS_BORDER_BOTTOM_STYLE, NS_CSS_BORDER_LEFT_STYLE };
                 for (unsigned k = 0; k < 4; k++)
@@ -203,7 +212,7 @@ static void stele_walk_box(stele_walk *walk, ns_box *b, double dx, double dy,
                 walk->rule(walk->ctx, hr ? 1 : edges,
                     stele_coord(dx + b->x + b->margin.left),
                     stele_coord(dy + b->y + b->margin.top),
-                    stele_coord(ns_box_border_width(b)), stele_coord(ns_box_border_height(b)));
+                    stele_coord(width), stele_coord(ns_box_border_height(b)));
                 if (!walk->runs) return;
             }
         }

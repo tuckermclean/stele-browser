@@ -17,9 +17,7 @@ const GOLDEN_PNG: &[u8] = include_bytes!("../goldens/css1-float-5526c.png");
 const PRE_LODESTONE_PNG: &[u8] = include_bytes!("../goldens/css1-float-5526c.pre-lodestone.png");
 const VIEWPORT_WIDTH: u32 = 800;
 
-/// Render `html` to PNG bytes via the same pipeline `main.rs`'s `dump_png`
-/// drives (fetch hop excluded -- see module docs; matches `tests/png_golden.
-/// rs`'s own `render_png` helper).
+/// Exercise the historical raster helper against its original reference.
 fn render_png(html: &str) -> Vec<u8> {
     let dom_tree = dom::parser::parse(html);
     // The fixture's entire layout (float/width/height) lives in its inline
