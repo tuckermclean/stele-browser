@@ -53,7 +53,7 @@ enum Update {
     Frame(Canvas, Position, bool, Url, usize),
     Quit,
     Navigate(Request),
-    // Tag paint failures like frames. Navigation errors must
+    // Tag resize and paint failures like frames. Navigation errors must
     // still resolve the pending visit even if a resize followed Open.
     Status(String, bool, Option<usize>),
 }
@@ -94,6 +94,7 @@ impl Worker {
                 images = false;
                 continue;
             }
+            let mut failure_seq = None;
             let result = match command {
                 Some((_, Command::Open(req, (w, h), (x, y), fonts, displayed))) => {
                     resize_seq = 0;
@@ -127,6 +128,7 @@ impl Worker {
                 Some((_, Command::Resize((w, h), seq))) => {
                     let Some(view) = &mut page else { continue };
                     resize_seq = seq;
+                    failure_seq = Some(seq);
                     images = true;
                     view.resize(w, h).map(|_| None).map_err(|e| e.to_string())
                 }
@@ -177,7 +179,10 @@ impl Worker {
             let update = match result {
                 Err(e) => {
                     images = false;
-                    Update::Status(e, page.is_some(), None)
+                    // A failed resize leaves no input-safe frame. End reflow
+                    // like a failed paint, without replaying the resize.
+                    let live = failure_seq.is_none() && page.is_some();
+                    Update::Status(e, live, failure_seq)
                 }
                 Ok(Some(req)) => Update::Navigate(req),
                 Ok(None) => {
@@ -571,8 +576,8 @@ pub(super) fn run(
                         shell.status = if more { "Loading images..." } else { "Done" }.into();
                     }
                     Update::Navigate(req) => shell.navigate(req)?,
-                    Update::Status(message, live, paint_seq) => {
-                        if paint_seq.is_some_and(|seq| seq != shell.resize_seq) {
+                    Update::Status(message, live, failure_seq) => {
+                        if failure_seq.is_some_and(|seq| seq != shell.resize_seq) {
                             continue;
                         }
                         if !live {
