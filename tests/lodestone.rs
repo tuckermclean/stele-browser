@@ -523,3 +523,38 @@ with socket.create_server(('127.0.0.1', 0)) as server:
         .unwrap();
     assert!(status.success(), "R11-AC-4 X11 resize failed: {status}");
 }
+
+/// R11-AC-3: a tall viewport must include the blank paper below a short page.
+#[test]
+fn short_page_fills_5000px_viewport_with_opaque_white_below_content() {
+    let dir = std::env::temp_dir().join(format!("stele-r11-tall-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("short.html");
+    let output = dir.join("page.png");
+    fs::write(&source, "<!doctype html><style>body{margin:0}main{height:96px;background:#123456}</style><main></main>").unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_stele"))
+        .args(["--headless", "--dump-png", "--viewport-height", "5000"])
+        .arg(&source)
+        .arg(&output)
+        .output()
+        .unwrap();
+    fs::remove_file(source).unwrap();
+    let png = fs::read(&output);
+    if png.is_ok() {
+        fs::remove_file(output).unwrap();
+    }
+    fs::remove_dir(dir).unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+
+    let png = png.unwrap();
+    let mut reader = png::Decoder::new(&png[..]).read_info().unwrap();
+    let mut bytes = vec![0; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut bytes).unwrap();
+    assert_eq!((info.width, info.height), (800, 5000));
+    assert_eq!(info.color_type, png::ColorType::Rgba);
+    assert_eq!(&bytes[..4], &[0x12, 0x34, 0x56, 255]);
+    let last_row = &bytes[info.buffer_size() - info.line_size..info.buffer_size()];
+    for (x, pixel) in last_row.chunks_exact(4).enumerate() {
+        assert_eq!(pixel, &[255, 255, 255, 255], "final row at x={x}");
+    }
+}
