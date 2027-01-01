@@ -1623,3 +1623,15 @@ raised upstream as a PR, not waited on.
 Revisit-trigger: a `workflow`-scoped push becomes possible (then land Path A and
 the indirection together), or upstream ships the tools (then Path B, and the
 bootstrap becomes a permanent no-op).
+
+### D76 — Reuse one verified HTTPS connection for sequential GETs (F06)
+
+A separate help probe and five handshakes made a five-resource page costly
+on a DX2/66. Keeping the cached probe still requires a second process.
+F06 selects a single delegated client with D53 verification options required
+on the actual invocation. Missing options must terminate the request with a
+diagnostic. Never retry with weaker verification. Keep the pipe open only
+where HTTP framing permits reuse. Revisit if a provider ignores required
+options or the guest memory profile regresses. The prototype cost was
+−1,750 gzip bytes against its matched experimental control. Measure again
+against main when implementing F06.
