@@ -1782,17 +1782,3 @@ Append-only running log. Newest at the bottom.
   after resolving it and returns early with an empty-coords `Area` if shape is `Default`, bypassing coords parsing.
   `Rect`/`Circle`/`Poly` validation is unchanged.
 - Decisions recorded: D71 (malformed coords fork) and D72 (anchor/usemap priority fork) — see DECISIONS.md.
-
-## 2026-12-30 — 486 performance experiments (packet/486-lab)
-
-Measured the merged R11 binary against fixed-grid layout, streaming PNG,
-X11 damage updates and smaller target C code. The lean build saves 140,141
-gzip bytes. See [samples and limitations](tools/486-lab/README.md).
-
-## 2026-12-31 — DX2 PNG regression (#163)
-
-The original PR binary died with SIGILL on the first headless PNG on the
-86Box DX2/66, including a 232-byte local control. The release map identified
-simd-adler32's std feature check. CI now rejects CPUID in the final ELF.
-The i486 build uses scalar Adler-32. The compressed artifact falls from
-1,331,881 to 1,328,812 bytes. Local acceptance passed with unchanged goldens.

@@ -50,9 +50,9 @@ matched across all three builds for every fixture at each sampled state.
 
 The images preview regressed from 82 to 94 ms with lean despite completed
 presentation improving from 220 to 157 ms. Interactive peak RSS of 22–23 MiB
-still exceeds 16 MiB. Check transient resize behavior and low-memory X11 on
-hardware before promotion. The current resize invalidates the retained frame
-until the worker delivers its next frame. Stable screenshots miss flicker.
+still exceeds 16 MiB. The Xvfb regression holds a resource open while the window
+grows. The resized shell retains the overlapping page until reflow. Verify
+transient behavior and low-memory X11 on hardware before promotion.
 
 ## Repeat from the repository root
 
@@ -75,3 +75,25 @@ python3 "$lab/summary.py" base-lean-fast
 python3 "$lab/cap.py" base lean fast
 xvfb-run -a python3 "$lab/gui.py" 5 base lean fast
 ```
+
+Use the canonical `RUSTC` wrapper for the i486 release. It selects the scalar
+Adler-32 checksum for PNGs. Early DX2 processors trap on the runtime CPU probe
+even though QEMU's 486 accepts it. A1 checks the shipped code with `objdump`.
+Start with a fresh target directory when the wrapper changes, since Cargo can
+reuse artifacts from a previous wrapper.
+
+
+
+## 2026-12-30 — 486 performance experiments (packet/486-lab)
+
+Measured the merged R11 binary against fixed-grid layout, streaming PNG,
+X11 damage updates and smaller target C code. The lean build saves 140,141
+gzip bytes. See [samples and limitations](README.md).
+
+## 2026-12-31 — DX2 PNG regression (#163)
+
+The original PR binary died with SIGILL on the first headless PNG on the
+86Box DX2/66, including a 232-byte local control. The release map identified
+simd-adler32's std feature check. CI now rejects CPUID in the final ELF.
+The i486 build uses scalar Adler-32. The compressed artifact falls from
+1,331,881 to 1,328,812 bytes. Local acceptance passed with unchanged goldens.
