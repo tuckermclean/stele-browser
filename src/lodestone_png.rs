@@ -55,7 +55,7 @@ pub(super) fn write_lodestone_png(
                 let image = capture_surface(view, width, height, top, rows, true)?;
                 std::fs::write(path, raster::encode_png(&image)).map_err(|e| e.to_string())
             } else {
-                encode_document(view, width, height, path)
+                encode_document(view, width, height, path, viewport_height.is_some())
             }
         },
     );
@@ -167,7 +167,7 @@ fn capture_surface(
     chrome: bool,
 ) -> Result<MemSurface, String> {
     let mut surface = MemSurface::new(width, height, Color::WHITE);
-    paint_bands(view, width, rows, |y, row| {
+    paint_bands(view, width, rows, false, |y, row| {
         surface.write_xrgb_row(top + y, row);
         Ok(())
     })?;
@@ -193,11 +193,17 @@ fn capture_surface(
 /// Match png 0.17's deterministic RGBA8/Sub/Fast row schedule. Retain only
 /// one filtered line and the compressed stream, never a page-sized RGBA copy.
 /// The image decoder already links the same fdeflate crate.
-fn encode_document(view: &mut View<'_>, width: u32, height: u32, path: &str) -> Result<(), String> {
+fn encode_document(
+    view: &mut View<'_>,
+    width: u32,
+    height: u32,
+    path: &str,
+    fixed_viewport: bool,
+) -> Result<(), String> {
     let mut compressor = fdeflate::Compressor::new(Vec::new()).map_err(|e| e.to_string())?;
     let mut line = vec![0u8; 1 + width as usize * 4];
     line[0] = png::FilterType::Sub as u8;
-    paint_bands(view, width, height, |_, row| {
+    paint_bands(view, width, height, fixed_viewport, |_, row| {
         // Opaque Sub rows are zero except at color transitions. On a 486
         // one word compare beats four channel subtractions on plain paper.
         line[1..].fill(0);
@@ -245,6 +251,7 @@ fn paint_bands(
     view: &mut View<'_>,
     width: u32,
     rows: u32,
+    pad_with_paper: bool,
     mut emit: impl FnMut(u32, &[u32]) -> Result<(), String>,
 ) -> Result<(), String> {
     let width = width as usize;
@@ -277,7 +284,15 @@ fn paint_bands(
         }
     }
     if copied != rows {
-        return Err("page ended before the last capture band".into());
+        if !pad_with_paper {
+            return Err("page ended before the last capture band".into());
+        }
+        // A fixed viewport can extend past the last scrollable band. Stream
+        // the white paper that the old prefilled surface left untouched.
+        let paper = vec![0xffffff; width];
+        for y in copied..rows {
+            emit(y, &paper)?;
+        }
     }
     Ok(())
 }
