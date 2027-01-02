@@ -744,3 +744,46 @@ fn f06_ac2_get_form_retires_idle_connection_and_never_replays() {
         }
     });
 }
+
+#[test]
+fn f06_ac2_get_form_stays_isolated_across_http_to_https_redirects() {
+    use lodestone::Submission;
+    use stele::lodestone_host::submit;
+
+    isolated(|| {
+        let form = submit(
+            &url("PLAIN", IP, "/form"),
+            Submission {
+                post: false,
+                action: "/find".into(),
+                encoded: b"q=word+pair".to_vec(),
+            },
+        )
+        .unwrap();
+        for (n, path) in [(1, "/first"), (2, "/next")] {
+            let next = url("FIRST", IP, path);
+            reply(
+                n,
+                &format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: {next}\r\nContent-Length: 0\r\n\r\n"),
+            );
+        }
+        end(3, "");
+        reply(4, OK); // A replay of the last hop would succeed.
+
+        let mut client = Http1Client::new();
+        let result = client.fetch(&form);
+        check(3, 2, &[FIRST, FIRST]);
+        assert!(result.is_err(), "zero-byte reply must fail without replay");
+        for (n, listener, target) in [
+            (1, "PLAIN", "/find?q=word+pair"),
+            (2, "FIRST", "/first"),
+            (3, "FIRST", "/next"),
+        ] {
+            let request = sent(n);
+            assert!(request.starts_with(&format!("get {target} http/1.1\r\n")));
+            assert!(request.contains(&format!("\r\nhost: {IP}:{}\r\n", env::var(listener).unwrap())));
+            assert!(request.contains("\r\nconnection: close\r\n"), "hop {n}");
+        }
+        assert_ne!(connection(2), connection(3));
+    });
+}
