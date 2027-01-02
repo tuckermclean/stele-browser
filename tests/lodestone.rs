@@ -620,3 +620,34 @@ fn comparison_ellipse_percentage_radii_and_center() {
     assert_eq!(pixel(8, 199), ink, "bottom left");
     assert_eq!(pixel(391, 199), ink, "bottom right");
 }
+
+/// R11-AC-3: a coincident first end resets to auto even when the name repeats.
+#[test]
+fn comparison_grid_coincident_duplicate_end() {
+    let pixel = headless_pixels("grid-duplicate", r#"<!doctype html><style>
+        body{margin:0}
+        main{display:grid;width:120px;background:#ffffff;
+             grid-template-columns:[p-start p-end] 40px 40px [p-end] 40px;
+             grid-template-rows:40px}
+        div{grid-column:p;grid-row:1;background:#cc3300}
+        </style><main><div></div></main>"#);
+    let ink = [0xcc, 0x33, 0, 255];
+    let paper = [255; 4];
+    assert_eq!([0, 39, 40, 79, 100].map(|x| pixel(x, 20)),
+               [ink, ink, paper, paper, paper], "only the first track");
+}
+
+/// R11-AC-3: a zero horizontal radius clips the entire block.
+#[test]
+fn comparison_ellipse_zero_horizontal_radius() {
+    let pixel = headless_pixels("ellipse-zero", r#"<!doctype html><style>
+        body{margin:0;background:#228844}
+        div{width:300px;height:100px;background:#123456}
+        .clipped{clip-path:ellipse(0% 100% at 50% 100%)}
+        </style><div class="clipped"></div><div></div>"#);
+    let paper = [0x22, 0x88, 0x44, 255];
+    assert_eq!(pixel(150, 150), [0x12, 0x34, 0x56, 255], "unclipped control");
+    assert_eq!(pixel(310, 50), paper, "background control");
+    assert_eq!(pixel(150, 50), paper, "block center");
+    assert_eq!(pixel(150, 99), paper, "just inside the bottom center");
+}
