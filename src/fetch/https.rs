@@ -340,37 +340,89 @@ mod tests {
         }
     }
 
-    // Build a stub `openssl` in a temp dir; return the dir to prepend to PATH.
-    fn stub_openssl_dir(help_text: &str) -> std::path::PathBuf {
-        use std::io::Write;
+    // F06-AC-3: advertise every option, but reject -verify_ip at connection time.
+    // A client that silently drops verification would receive a successful response.
+    fn stub_openssl_dir(dir: &Path) {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("stele-stub-openssl-{}", help_text.len()));
-        let _ = std::fs::create_dir_all(&dir);
-        let script = format!("#!/bin/sh\ncat >&2 <<'EOF'\n{help_text}\nEOF\nexit 1\n");
         let bin = dir.join("openssl");
-        let mut f = std::fs::File::create(&bin).unwrap();
-        f.write_all(script.as_bytes()).unwrap();
-        let mut perms = f.metadata().unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&bin, perms).unwrap();
-        dir
+        std::fs::write(
+            &bin,
+            r#"#!/bin/sh
+printf '%s\n' "$*" >> "$STELE_F06_STUB/calls"
+case " $* " in
+    *" -help "*)
+        echo '-connect -servername -verify_return_error -verify_hostname -verify_ip -CAfile -quiet' >&2
+        exit 0 ;;
+    *" -verify_ip "*)
+        echo 'openssl s_client: Unknown option: -verify_ip' >&2
+        exit 1 ;;
+esac
+printf 'HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok'
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(bin, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     #[test]
     fn probe_fails_closed_when_a_required_flag_is_missing() {
-        // Mutates PATH → serialize with the CA tests via ENV_LOCK. Calls
-        // probe_uncached (NOT the cached probe()) so it never pollutes the
-        // OnceLock that connect() uses.
+        use crate::fetch::{http1::Http1Client, Fetch, Request, Url};
+
         let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-        let help = "-connect -servername -verify_return_error -verify_hostname -CAfile -quiet"; // no -verify_ip
-        let dir = stub_openssl_dir(help);
-        let old = std::env::var("PATH").unwrap_or_default();
-        std::env::set_var("PATH", format!("{}:{}", dir.display(), old));
-        let result = probe_uncached();
-        std::env::set_var("PATH", old);
-        let msg = result.expect_err("missing -verify_ip must fail closed");
-        assert!(msg.contains("-verify_ip"), "message: {msg}");
-        assert!(msg.to_lowercase().contains("openssl"), "message: {msg}");
+        // Run in a fresh process so another TLS test cannot warm the probe cache
+        // and hide a -help call. PATH and STELE_CA_FILE die with the child.
+        if std::env::var_os("STELE_F06_STUB").is_some() {
+            let mut client = Http1Client::new();
+            let request = Request::get(Url::new("https://127.0.0.1/"));
+            let results = [client.fetch(&request), client.fetch(&request)];
+            for result in results {
+                match result.expect_err("F06-AC-3: unsupported -verify_ip must fail closed") {
+                    FetchError::Tls(msg) => {
+                        assert!(msg.contains("-verify_ip"), "F06-AC-3: {msg}");
+                        assert!(msg.to_lowercase().contains("openssl"), "F06-AC-3: {msg}");
+                    }
+                    other => panic!("F06-AC-3: expected TLS error, got {other:?}"),
+                }
+            }
+            return;
+        }
+
+        struct Scratch(std::path::PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("stele-f06-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let _scratch = Scratch(dir.clone());
+        stub_openssl_dir(&dir);
+        let output = Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg(std::thread::current().name().unwrap())
+            .arg("--test-threads=1")
+            .env("STELE_F06_STUB", &dir)
+            .env("PATH", &dir)
+            .env("STELE_CA_FILE", dir.join("openssl"))
+            .output()
+            .unwrap();
+        let calls = std::fs::read_to_string(dir.join("calls")).unwrap_or_default();
+        assert!(
+            !calls.split_whitespace().any(|arg| arg == "-help"),
+            "F06-AC-3: unexpected help probe: {calls}"
+        );
+        assert!(
+            output.status.success(),
+            "F06-AC-3: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(calls.lines().count(), 2, "F06-AC-3: {calls}");
+        for call in calls.lines() {
+            assert!(call.starts_with("s_client "), "F06-AC-3: {call}");
+            assert!(call.contains("-connect 127.0.0.1:443"), "F06-AC-3: {call}");
+            assert!(call.contains("-verify_ip 127.0.0.1"), "F06-AC-3: {call}");
+        }
     }
 
     #[test]
