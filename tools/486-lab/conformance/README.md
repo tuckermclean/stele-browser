@@ -178,7 +178,7 @@ Index control	The orange bar and ordered links survive. Stele clips the far righ
 
 ## Run the comparisons again
 
-The deterministic gate is the five independently authored PNG checks. No network is required after preparing the pinned engine and dependencies:
+The deterministic gate is the seven independently authored PNG checks. No network is required after preparing the pinned engine and dependencies:
 
 ```sh
 cargo test --locked --jobs 2 --test lodestone comparison_ -- --test-threads=2
