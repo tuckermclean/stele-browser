@@ -154,7 +154,14 @@ pub fn serialize_submit_with_overrides(dom: &Dom, form_id: NodeId, base: &Url, a
     let query = build_query(&pairs);
 
     match method {
-        Method::Get => Request::get(replace_query(&action_url, &query)),
+        Method::Get => {
+            let mut req = Request::get(replace_query(&action_url, &query));
+            // Keep submissions out of reuse and retry across redirects.
+            if matches!(req.url.scheme().as_str(), "http" | "https") {
+                req.headers.push(("Connection".into(), "close".into()));
+            }
+            req
+        }
         Method::Post => {
             let mut req = Request::get(action_url);
             req.method = Method::Post;
