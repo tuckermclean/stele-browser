@@ -558,3 +558,71 @@ fn short_page_fills_5000px_viewport_with_opaque_white_below_content() {
         assert_eq!(pixel, &[255, 255, 255, 255], "final row at x={x}");
     }
 }
+
+// R11-AC-3/4. One control at the origin. Stay inside the frame and clear of
+// the select arrow so only the caption can supply the foreground pixels.
+fn check_form_palette(tag: &str, css: &str, fill: [u8; 3]) {
+    let dir = std::env::temp_dir().join(format!("stele-palette-{tag}-{}", std::process::id()));
+    let source = dir.join("control.html");
+    let output = dir.join("control.png");
+    let label = if tag == "select" { "<option>MMMM</option>" } else { "MMMM" };
+    for style in ["", css] {
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(&source, format!(
+            "<!doctype html><style>body{{margin:0;background:#342040;--text:#fff1d6}}\
+             {tag}{{display:block;margin:0;width:160px;height:36px;{style}}}</style>\
+             <body><{tag}>{label}</{tag}>"
+        )).unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_stele"))
+            .args(["--headless", "--dump-png"])
+            .arg(&source).arg(&output).output().unwrap();
+        let png = fs::read(&output);
+        if png.is_ok() {
+            fs::remove_file(&output).unwrap();
+        }
+        fs::remove_file(&source).unwrap();
+        fs::remove_dir(&dir).unwrap();
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        let png = png.unwrap();
+        let mut reader = png::Decoder::new(&png[..]).read_info().unwrap();
+        let mut bytes = vec![0; reader.output_buffer_size()];
+        let info = reader.next_frame(&mut bytes).unwrap();
+        assert_eq!(info.color_type, png::ColorType::Rgba);
+        let (background, text): ([u8; 3], [u8; 3]) = if style.is_empty() {
+            match tag {
+                "button" => ([0xc0; 3], [0; 3]),
+                "select" => ([0, 0, 0x80], [0xff; 3]), // Selected row
+                "textarea" => ([0xff; 3], [0; 3]),
+                _ => panic!("unknown control {tag}"),
+            }
+        } else {
+            (fill, [0xff, 0xf1, 0xd6])
+        };
+        let mut bg = 0;
+        let mut ink = 0;
+        for row in bytes.chunks_exact(info.line_size).skip(4).take(28) {
+            for p in row[4 * 4..136 * 4].chunks_exact(4) {
+                bg += (p[..3] == background) as usize;
+                ink += (p[..3] == text) as usize;
+            }
+        }
+        assert!(bg > 3000 && ink >= 8, "{tag} [{style}] background={bg}, text={ink}");
+    }
+}
+
+#[test]
+fn form_palette_textarea() {
+    check_form_palette("textarea", "background:#26141f;color:#fff1d6", [38, 20, 31]);
+}
+
+#[test]
+fn form_palette_button() {
+    check_form_palette("button", "background:#1d2430;color:var(--text)", [29, 36, 48]);
+    check_form_palette("button", "background:transparent;color:var(--text)", [52, 32, 64]);
+}
+
+#[test]
+fn form_palette_select() {
+    check_form_palette("select", "background:#1d2430;color:var(--text)", [29, 36, 48]);
+    check_form_palette("select", "background:#26141f;color:#fff1d6", [38, 20, 31]);
+}
