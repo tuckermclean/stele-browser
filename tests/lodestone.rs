@@ -720,3 +720,25 @@ fn form_palette_hidden_controls_respect_visibility_override() {
         },
     );
 }
+
+/// R11-AC-4: the first Tab skips the hidden header button and focuses Show.
+#[test]
+fn form_palette_tab_skips_hidden_button() {
+    use protolith::x11::{Event, Key, WindowId};
+    form_palette_view(
+        "<!doctype html><style>
+        body{margin:0}header,footer{visibility:hidden}header{height:60px}
+        button{display:block;width:160px;height:36px;border:0;background:#1d2430;color:white}
+        footer button{visibility:visible}
+        </style><header><button>Scene</button></header><footer><button>Show</button></footer>",
+        |mut view| {
+            // Show starts at (0, 60). Sample the top focus ring at its midpoint.
+            assert_eq!(view.draw().unwrap().get(80, 62), Some(0x1d2430));
+            view.handle(&Event::Key {
+                window: WindowId::from_xid(1), key: Key::Tab, keysym: 0, keycode: 0,
+                pressed: true, repeat: false, modifiers: Default::default(),
+            }).unwrap();
+            assert_ne!(view.draw().unwrap().get(80, 62).unwrap(), 0x1d2430, "Show lacks focus");
+        },
+    );
+}
