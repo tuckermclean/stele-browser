@@ -651,3 +651,36 @@ fn comparison_ellipse_zero_horizontal_radius() {
     assert_eq!(pixel(150, 50), paper, "block center");
     assert_eq!(pixel(150, 99), paper, "just inside the bottom center");
 }
+
+/// R11-AC-3: step down from the next width only when its estimated pixels exceed the cap.
+#[test]
+fn comparison_srcset_width_respects_decode_budget() {
+    // Keep the actual PNGs tiny so the colors identify selection independently of decoding.
+    let assets = format!("stele-r11-srcset-{}", std::process::id());
+    let dir = std::env::temp_dir().join(&assets);
+    fs::create_dir(&dir).unwrap();
+    let red = [255, 0, 0, 255];
+    let green = [0, 255, 0, 255];
+    let blue = [0, 0, 255, 255];
+    for (name, color) in [("red", red), ("green", green), ("blue", blue)] {
+        let file = fs::File::create(dir.join(format!("{name}.png"))).unwrap();
+        let mut encoder = png::Encoder::new(file, 16, 9);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.write_header().unwrap().write_image_data(&color.repeat(16 * 9)).unwrap();
+    }
+
+    let html = format!(r#"<!doctype html><style>
+        body{{margin:0}}
+        img{{display:block;width:200px;height:100px}}
+        </style>
+        <img width="2560" height="1440" sizes="100vw" src="{assets}/red.png"
+             srcset="{assets}/red.png 520w, {assets}/green.png 768w, {assets}/blue.png 1536w">
+        <img width="1024" height="576" sizes="100vw" src="{assets}/red.png"
+             srcset="{assets}/red.png 520w, {assets}/green.png 768w, {assets}/blue.png 960w">"#);
+    let pixel = headless_pixels("srcset-width", &html);
+    fs::remove_dir_all(dir).unwrap();
+
+    assert_eq!(pixel(100, 150), blue, "960×540 fits, keep the next width above 800w");
+    assert_eq!(pixel(100, 50), green, "1536×864 exceeds 1,048,576 pixels, prefer 768w");
+}
