@@ -685,3 +685,16 @@ fn form_palette_keyboard_focus_contrasts_with_gray() {
         },
     );
 }
+
+/// R11-AC-4: wrapping an unstyled button caption in a span keeps the native face.
+#[test]
+fn form_palette_unstyled_nested_button_keeps_native_face() {
+    form_palette_view(
+        "<!doctype html><style>body{background:#1d2430}</style><button><span>Save</span></button>",
+        |mut view| {
+            let canvas = view.draw().unwrap();
+            let face = canvas.pixels().iter().filter(|&&p| p == 0xc0c0c0).count();
+            assert!(face > 300, "native button face has only {face} pixels");
+        },
+    );
+}
