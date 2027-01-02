@@ -601,3 +601,90 @@ fn f06_ac3_wrong_identity() {
 fn f06_ac3_untrusted() {
     isolated(refused);
 }
+
+// F06-AC-2: the final response can already be buffered with the interim one.
+#[test]
+fn f06_ac2_early_hints_then_final_response() {
+    isolated(|| {
+        reply(
+            1,
+            &format!("HTTP/1.1 103 Early Hints\r\nLink: </a>; rel=preload\r\n\r\n{OK}"),
+        );
+        reply(2, OK);
+        let mut client = Http1Client::new();
+        ok(&mut client, get("/page"));
+        ok(&mut client, get("/a"));
+        check(2, 1, &[FIRST]);
+    });
+}
+
+#[test]
+fn f06_ac2_chunk_extension_whitespace() {
+    isolated(|| {
+        reply(
+            1,
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2 ;\tfoo = bar\r\nok\r\n0\r\n\r\n",
+        );
+        reply(2, OK);
+        let mut client = Http1Client::new();
+        ok(&mut client, get("/chunked"));
+        ok(&mut client, get("/after"));
+        check(2, 1, &[FIRST]);
+    });
+}
+
+// F06-AC-2: reuse the fixture's request accounting and TLS setup. Run its
+// listener loop with a second write only for this case, inside isolated's
+// existing timeout and scratch directory. The shim is already installed.
+#[test]
+fn f06_ac2_queued_idle_plaintext_requires_fresh_connection() {
+    isolated(|| {
+        if env::var_os("F06_DELAYED").is_none() {
+            let (_, listener) = SERVER.split_once("ctx = ssl.SSLContext").unwrap();
+            let script = format!(
+                "{}ctx = ssl.SSLContext{}",
+                SERVER.split_once("# Run the support helper").unwrap().0,
+                listener
+            )
+            .replace(
+                "sock.sendall(reply.read_bytes())",
+                r#"sock.sendall(reply.read_bytes())
+                    if n == 1:
+                        while not Path('idle').exists():
+                            time.sleep(0.01)
+                        time.sleep(0.05)
+                        sock.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nstale')
+                        Path('sent').touch()"#,
+            )
+            .replace("env['ORIGINAL_PATH'] = env['PATH']", "");
+            let status = Command::new("python3")
+                .args(["-I", "-c", &script])
+                .arg(env::current_exe().unwrap())
+                .arg("--exact")
+                .arg(env::var("F06_CASE").unwrap())
+                .args(["--nocapture", "--test-threads=1"])
+                .env("F06_DELAYED", "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+
+        reply(1, OK);
+        reply(2, OK);
+        let mut client = Http1Client::new();
+        ok(&mut client, get("/warm"));
+        fs::write("idle", "").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !std::path::Path::new("sent").exists() {
+            assert!(Instant::now() < deadline, "missing second TLS record");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // Allow s_client to decrypt the record and queue it on stdout.
+        std::thread::sleep(Duration::from_millis(150));
+        ok(&mut client, get("/asset"));
+        assert!(sent(2).starts_with("get /asset "));
+        assert_ne!(connection(1), connection(2));
+        check(2, 2, &[FIRST; 2]);
+    });
+}
