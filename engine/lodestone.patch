@@ -94,6 +94,8 @@
 +int stele_control_ink(const ns_node *node)
 +{
 +    if (!active || !active->styles) return -1;
++    const ns_style *s = g_hash_table_lookup(active->styles, node);
++    if (!s || !s->author_palette) return -1;
 +    if (ns_node_is_tag(node, NS_TAG_BUTTON)) {
 +        const ns_node *child = node->first_child;
 +        /* Empty wrappers still need the widget's label fallback. */
@@ -113,8 +115,6 @@
 +            n = n->next_sibling;
 +        }
 +    }
-+    const ns_style *s = g_hash_table_lookup(active->styles, node);
-+    if (!s || !s->author_palette) return -1;
 +    const ns_css_value *v = ns_style_get(s, NS_CSS_COLOR);
 +    if (!v || v->kind != NS_CSS_V_COLOR) return 0;
 +    return (v->u.color.r << 16) | (v->u.color.g << 8) | v->u.color.b;
