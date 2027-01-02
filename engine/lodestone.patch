@@ -84,7 +84,26 @@
          gfx_translate(g,-d->scroll_x,-scroll);
          if(d->profile){setup+=now_us()-t;t=now_us();}
          d->recording_band = 1u << (top / BAND_H);
-@@ -2354,10 +2381,25 @@
+@@ -2186,6 +2213,18 @@
+     return 0;
+ }
+
++/* The same DOM key as the widget rect, including its box fallback.
++ * -1 keeps Protolith's palette. Black is a valid CSS foreground. */
++int stele_control_ink(const ns_node *node)
++{
++    if (!active || !active->styles) return -1;
++    const ns_style *s = g_hash_table_lookup(active->styles, node);
++    if (!s || !s->author_palette) return -1;
++    const ns_css_value *v = ns_style_get(s, NS_CSS_COLOR);
++    if (!v || v->kind != NS_CSS_V_COLOR) return 0;
++    return (v->u.color.r << 16) | (v->u.color.g << 8) | v->u.color.b;
++}
++
+ const char *m32_value(const ns_node *node)
+ {
+     return node ? ns_node_editable_value(node) : NULL;
+@@ -2354,10 +2393,25 @@
      return ns_element_get_attr(n,key);
  }
 
@@ -113,7 +132,7 @@
  }
 
  int lode_checked(const ns_node *n) {return ns_input_is_checked(n);}
-@@ -2415,3 +2457,5 @@
+@@ -2415,3 +2469,5 @@
      ns_element_set_attr(node,"data-nd-checked","1");
      m32_edit(d,NULL,NULL,0);
  }
@@ -201,16 +220,37 @@
          let a = if url.scheme() == "data" {
 --- a/src/ui.rs
 +++ b/src/ui.rs
-@@ -90,7 +90,7 @@
+@@ -90,8 +90,27 @@
      Field(TextField, bool),
      Submit(Button, String),
      Check(Toggle),
 -    Choices(List, Vec<Ptr>),
+-}
 +    Choices(List, Vec<Ptr>, bool),
- }
++}
++
++fn caption(
++    c: &mut Canvas, r: Rect, label: &str, x: i32, push: i32,
++    ink: u32, focused: bool, style: &Style,
++) {
++    let y = (r.height as i32 - FONT.line_height() as i32) / 2;
++    FONT.draw(c, label, r.x + x + push, r.y + y + push, ink);
++    // Protolith's private focus_ring is a one-pixel frame inset by two.
++    if focused && r.width > 4 && r.height > 4 {
++        let (x, y, w, h) = (r.x + 2, r.y + 2, r.width - 4, r.height - 4);
++        for dx in [0, w as i32 - 1] {
++            c.fill_rect(Rect::new(x + dx, y, 1, h), style.shadow);
++        }
++        for dy in [0, h as i32 - 1] {
++            c.fill_rect(Rect::new(x, y + dy, w, 1), style.shadow);
++        }
++    }
++}
++
  struct Control {
      node: Ptr,
-@@ -121,7 +121,10 @@
+     widget: Native,
+@@ -121,7 +140,10 @@
                  }
                  let mut items: (List, Vec<Ptr>) = (List::new(zero, 18), Vec::new());
                  ffi::lode_options(node, receive, (&mut items as *mut (List, Vec<Ptr>)).cast());
@@ -222,7 +262,7 @@
              }
              _ => return None,
          };
-@@ -132,7 +135,7 @@
+@@ -132,7 +154,7 @@
              Native::Field(w, _) => w.rect(),
              Native::Submit(w, _) => w.rect(),
              Native::Check(w) => w.rect(),
@@ -231,7 +271,7 @@
          }
      }
      fn place(&mut self, rect: Rect) {
-@@ -140,7 +143,17 @@
+@@ -140,7 +162,17 @@
              Native::Field(w, _) => w.set_rect(rect),
              Native::Submit(w, _) => w.set_rect(rect),
              Native::Check(w) => w.set_rect(rect),
@@ -250,7 +290,7 @@
                  w.set_rect(rect);
                  if let Some(i) = w.selected() {
                      w.set_top(i)
-@@ -153,7 +166,7 @@
+@@ -153,7 +185,7 @@
              Native::Field(w, _) => w.set_focused(on),
              Native::Submit(w, _) => w.set_focused(on),
              Native::Check(w) => w.set_focused(on),
@@ -259,8 +299,38 @@
          }
      }
      fn draw(&mut self, c: &mut Canvas, style: &Style) {
-@@ -170,7 +183,7 @@
-             ),
+@@ -162,15 +194,32 @@
+             return;
+         }
+         c.set_clip(rect.intersect(&c.bounds()));
++        let ink = unsafe { ffi::stele_control_ink(self.node) };
+         match &mut self.widget {
+-            Native::Field(w, masked) => w.draw(
+-                c,
+-                if *masked { &Mask } else { &FONT },
+-                &FieldStyle::default(),
+-            ),
++            Native::Field(w, masked) => {
++                let mut field = FieldStyle::default();
++                if ink >= 0 {
++                    field.background = None;
++                    field.bevel = None;
++                    field.text = ink as u32;
++                    field.cursor = Some(field.text);
++                }
++                w.draw(c, if *masked { &Mask } else { &FONT }, &field);
++            }
++            // Button fills its face and List fills even the selected row.
++            // Keep their caption geometry over the engine's composited pixels.
++            Native::Submit(w, label) if ink >= 0 && w.is_enabled() => {
++                let push = w.is_down() as i32;
++                let x = (rect.width as i32 - FONT.width(label) as i32) / 2;
++                caption(c, rect, label, x, push, ink as u32, w.is_focused(), style);
++            }
++            Native::Choices(w, _, true) if ink >= 0 && w.is_enabled() => {
++                let label = w.items.get(w.top()).map_or("", String::as_str);
++                caption(c, rect, label, 2, 0, ink as u32, w.is_focused(), style);
++            }
              Native::Submit(w, label) => w.draw(c, &FONT, label, style),
              Native::Check(w) => w.draw(c, &FONT, "", style),
 -            Native::Choices(w, _) => w.draw(c, &FONT, style),
@@ -268,7 +338,7 @@
          }
          c.reset_clip();
      }
-@@ -186,7 +199,7 @@
+@@ -186,7 +235,7 @@
                  response
              }
              Native::Submit(w, _) => w.handle(event),
@@ -277,7 +347,7 @@
                  let old = w.selected();
                  let result = w.handle(event);
                  if old != w.selected() {
-@@ -288,6 +301,20 @@
+@@ -288,6 +337,20 @@
  }
  impl<'a> View<'a> {
      pub fn new(document: Document<'a>) -> Result<Self> {
@@ -298,7 +368,7 @@
          let vp = document.viewport();
          let mut controls = Vec::new();
          let mut node = ptr::null_mut();
-@@ -300,19 +327,20 @@
+@@ -300,19 +363,20 @@
                  controls.push(c)
              }
          }
@@ -324,7 +394,7 @@
      }
      pub fn document(&self) -> &Document<'a> {
          &self.document
-@@ -327,19 +355,30 @@
+@@ -327,19 +391,30 @@
              zoom: self.document.viewport().zoom,
          };
          vp.validate()?;
@@ -361,7 +431,7 @@
          for _ in 0..3 {
              self.document.resize(size)?;
              let (x, y) = self.document.scroll_limit();
-@@ -393,6 +432,11 @@
+@@ -393,6 +468,11 @@
      }
      /// Composite the last completed paint, including controls, for staged publication.
      pub fn compose(&mut self) -> &Canvas {
@@ -373,7 +443,7 @@
          self.place();
          let mut damage = std::mem::take(&mut self.previous);
          self.document.damage(|rect| {
-@@ -415,7 +459,19 @@
+@@ -415,7 +495,19 @@
          for rect in &damage {
              let rect = source.bounds().intersect(rect);
              if rect.width != 0 && rect.height != 0 {
@@ -394,7 +464,7 @@
              }
          }
          self.updates = damage;
-@@ -448,8 +504,17 @@
+@@ -448,8 +540,17 @@
              .filter(|r| r.width > 0 && r.height > 0)
      }
      pub fn canvas(&self) -> &Canvas {
@@ -580,7 +650,24 @@
      double line_asc = pango_asc > asc + 0.5 ? MAX(strut_asc, pango_asc) : strut_asc;
      double line_desc = pango_desc > desc + 0.5 ? MAX(strut_desc, pango_desc)
                                                 : strut_desc;
-@@ -5314,12 +5323,25 @@
+@@ -3652,6 +3661,16 @@
+             case NS_INLINE_INPUT_FIELD:
+             case NS_INLINE_INPUT_FIELD_FOCUSED:
+             case NS_INLINE_BUTTON: {
++                /* Retain advances for placement. Only live widgets supply
++                 * their own glyphs over the CSS box. */
++                extern int m32_control_kind(const ns_node *);
++                if (r->style && r->style->author_palette && m32_control_kind(r->dom)) {
++                    /* text-fast applies alpha only with an explicit foreground. */
++                    attr_insert_range(attrs, ns_pango_attr_foreground_new(0, 0, 0),
++                                      r->start, r->len);
++                    attr_insert_range(attrs, ns_pango_attr_foreground_alpha_new(0),
++                                      r->start, r->len);
++                }
+                 gboolean ta = r->dom && ns_node_is_tag(r->dom, NS_TAG_TEXTAREA);
+                 if (!ta)
+                     attr_insert_range(attrs,
+@@ -5314,12 +5333,25 @@
      double cx = b->x + b->margin.left + b->border.left + b->padding.left;
      double cy = b->y + b->margin.top  + b->border.top  + b->padding.top;
      paint_texture_drop_shadows(cr, surf, b, sx, sy, ox, oy, filter_kw);
@@ -606,7 +693,7 @@
      const ns_css_value *ir = st ? ns_style_get(st, NS_CSS_IMAGE_RENDERING) : NULL;
      if (ir && ir->kind == NS_CSS_V_KEYWORD && ir->u.keyword &&
          (strcmp(ir->u.keyword, "pixelated") == 0 ||
-@@ -7481,7 +7503,10 @@
+@@ -7481,7 +7513,10 @@
  box_keeps_negative_descendants(const ns_box *b)
  {
      const ns_style *s = b->style;
@@ -618,7 +705,7 @@
      if (box_opacity(b) < 0.999 || box_establishes_3d(b) || box_has_filter(b))
          return TRUE;
      if (!s) return FALSE;
-@@ -8592,7 +8617,7 @@
+@@ -8592,7 +8627,7 @@
      g_paint_cull_margin=margin && !strcmp(margin,"64") ? 64.0 : 400.0;
      m16_begin();
      ns_paint_list_ordinals_begin();
@@ -627,7 +714,7 @@
      canvas_background_of(root, &bg);
      gfx_save(cr);
      set_source_rgba(cr, bg);
-@@ -8619,7 +8644,7 @@
+@@ -8619,7 +8654,7 @@
                          const struct ns_selection *sel)
  {
      ns_paint_list_ordinals_begin();
@@ -638,7 +725,17 @@
      set_source_rgba(cr, bg);
 --- a/core/layout-generated.c
 +++ b/core/layout-generated.c
-@@ -3264,12 +3264,9 @@
+@@ -2953,7 +2953,8 @@
+                               .len = disp_end - val_start, .dom = n };
+         m08_attr_append(ctx->attrs, sc);
+     }
+-    if (focused) emit_caret(ctx, anchor_pos, caret_pos);
++    /* The transparent field overlay draws its own scrolling caret. */
++    if (focused && !(s && s->author_palette)) emit_caret(ctx, anchor_pos, caret_pos);
+ }
+
+ /* Appends up to 8 datalist options containing the input value (case-folded) as rows. */
+@@ -3264,12 +3265,9 @@
          } else if (type && (g_ascii_strcasecmp(type, "submit") == 0 ||
                              g_ascii_strcasecmp(type, "button") == 0 ||
                              g_ascii_strcasecmp(type, "reset") == 0)) {
@@ -653,7 +750,7 @@
              int lead  = control_pad_spaces(s, NS_CSS_PADDING_LEFT);
              int trail = control_pad_spaces(s, NS_CSS_PADDING_RIGHT);
              g_string_append(ctx->out, "\xc2\xa0");
-@@ -3388,13 +3385,8 @@
+@@ -3388,13 +3386,8 @@
                  label = g_string_free(pseudo, FALSE);
              } else {
                  g_string_free(pseudo, TRUE);
@@ -669,7 +766,7 @@
              }
          }
          if (!*label) {
-@@ -9968,7 +9960,11 @@
+@@ -9968,7 +9961,11 @@
  flex_gap_of(const ns_style *s, double basis)
  {
      if (!s) return 0;
@@ -682,7 +779,7 @@
  }
 
  static double
-@@ -13599,6 +13595,18 @@
+@@ -13599,6 +13596,18 @@
          box->parent && !box_is_doc_root(box) && !box_establishes_bfc(box) &&
          block_height_is_auto(box, parent_content_width);
 
@@ -771,7 +868,15 @@
      l->dirty=0;
 --- a/core/css-generated.c
 +++ b/core/css-generated.c
-@@ -30453,29 +30453,46 @@
+@@ -28243,6 +28243,7 @@
+     if (!a || !b) return FALSE;
+     if (memcmp(&a->display, &b->display, sizeof a->display) != 0 ||
+         a->specified_inline != b->specified_inline ||
++        a->author_palette != b->author_palette ||
+         a->currentcolor_bits != b->currentcolor_bits)
+         return FALSE;
+     for (int p = 0; p < NS_CSS_PROP_COUNT; p++) {
+@@ -30453,29 +30454,46 @@
      "img[align=left i] { margin-right: 3px; }\n"
      "img[align=right i] { margin-left: 3px; }\n";
 
@@ -836,7 +941,37 @@
  }
 
  /* Approximates line-height: normal as 1.4375 times the font size. */
-@@ -37206,12 +37223,14 @@
+@@ -31319,6 +31337,13 @@
+             (*m09_style_write_slot(out, m->prop)) = ns_css_value_dup(fallback);
+             continue;
+         }
++        /* UA controls already have box paint. Keep author ownership even
++         * for transparent backgrounds and colors equal to UA defaults. */
++        if (m->origin == NS_CSS_ORIGIN_AUTHOR &&
++            (m->prop == NS_CSS_COLOR || m->prop == NS_CSS_BACKGROUND_COLOR ||
++             m->prop == NS_CSS_BACKGROUND_IMAGE ||
++             (m->prop >= NS_CSS_BORDER_RADIUS && m->prop <= NS_CSS_BORDER_BOTTOM_LEFT_RADIUS)))
++            out->author_palette = TRUE;
+         ns_css_value_free(ns_style_get(out, m->prop));
+         (*m09_style_write_slot(out, m->prop)) = ns_css_value_dup(m->value);
+     }
+@@ -34828,6 +34853,7 @@
+     c->share_id = s->share_id;
+     c->display  = s->display;
+     c->specified_inline = s->specified_inline;
++    c->author_palette = s->author_palette;
+     c->currentcolor_bits = s->currentcolor_bits;
+     c->vector = m03_values_share(s->vector);
+     c->before       = ns_style_clone_shared(s->before);
+@@ -35294,6 +35320,7 @@
+     if (a == b) return TRUE;
+     if (!a || !b || memcmp(&a->display, &b->display, sizeof a->display) != 0 ||
+         a->specified_inline != b->specified_inline ||
++        a->author_palette != b->author_palette ||
+         a->currentcolor_bits != b->currentcolor_bits)
+         return FALSE;
+     for (int i = 0; i < NS_CSS_PROP_COUNT; i++) {
+@@ -37206,12 +37233,14 @@
      ns_css_stylesheet_cache_drop();
      if(g_style_text_memo)g_hash_table_remove_all(g_style_text_memo);
      /* Keep only the standard built-in rules across browser navigations. */
@@ -880,3 +1015,23 @@
              || lexbor_str_res_alphanumeric_character[ch] != LEXBOR_STR_RES_SLIP)
          {
              return data;
+--- a/core/css.h
++++ b/core/css.h
+@@ -1151,6 +1151,7 @@
+     m09_vector *vector;
+     ns_display display;
+     guint8 specified_inline;
++    guint8 author_palette;
+     struct ns_style *before;
+     struct ns_style *after;
+     struct ns_style *first_letter;
+--- a/src/ffi.rs
++++ b/src/ffi.rs
+@@ -63,6 +63,7 @@
+     pub fn m41_set_fast_paint(d: Ptr, enabled: i32);
+     pub fn m32_control(d: Ptr, scroll: i32, x: i32, y: i32) -> Ptr;
+     pub fn m32_control_kind(node: Ptr) -> i32;
++    pub fn stele_control_ink(node: Ptr) -> i32;
+     pub fn m32_value(node: Ptr) -> *const c_char;
+     pub fn m32_edit(d: Ptr, node: Ptr, value: *const c_char, caret: usize);
+     pub fn m32_tab(d: Ptr, node: Ptr, reverse: i32) -> Ptr;
