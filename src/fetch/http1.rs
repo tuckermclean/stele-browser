@@ -434,7 +434,9 @@ fn parse_status_and_headers(raw: &[u8]) -> Result<(u16, Vec<(String, String)>, b
     let mut lines = text.split("\r\n");
     let status_line = lines.next().ok_or_else(bad_framing)?;
     let mut parts = status_line.split(' ');
-    if !matches!(parts.next(), Some("HTTP/1.0" | "HTTP/1.1")) || has_control(status_line) {
+    if !matches!(parts.next(), Some("HTTP/1.0" | "HTTP/1.1"))
+        || status_line.bytes().any(|b| b.is_ascii_control() && b != b'\t')
+    {
         return Err(bad_framing());
     }
     let code = parts.next().ok_or_else(bad_framing)?;
