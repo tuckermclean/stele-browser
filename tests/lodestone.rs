@@ -559,6 +559,249 @@ fn short_page_fills_5000px_viewport_with_opaque_white_below_content() {
     }
 }
 
+// R11-AC-3/4. One control at the origin. Stay inside the frame and clear of
+// the select arrow so only the caption can supply the foreground pixels.
+fn check_form_palette(tag: &str, css: &str, fill: [u8; 3]) {
+    let dir = std::env::temp_dir().join(format!("stele-palette-{tag}-{}", std::process::id()));
+    let source = dir.join("control.html");
+    let output = dir.join("control.png");
+    let label = if tag == "select" { "<option>MMMM</option>" } else { "MMMM" };
+    for style in ["", css] {
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(&source, format!(
+            "<!doctype html><style>body{{margin:0;background:#342040;--text:#fff1d6}}\
+             {tag}{{display:block;margin:0;width:160px;height:36px;{style}}}</style>\
+             <body><{tag}>{label}</{tag}>"
+        )).unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_stele"))
+            .args(["--headless", "--dump-png"])
+            .arg(&source).arg(&output).output().unwrap();
+        let png = fs::read(&output);
+        if png.is_ok() {
+            fs::remove_file(&output).unwrap();
+        }
+        fs::remove_file(&source).unwrap();
+        fs::remove_dir(&dir).unwrap();
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        let png = png.unwrap();
+        let mut reader = png::Decoder::new(&png[..]).read_info().unwrap();
+        let mut bytes = vec![0; reader.output_buffer_size()];
+        let info = reader.next_frame(&mut bytes).unwrap();
+        assert_eq!(info.color_type, png::ColorType::Rgba);
+        let (background, text): ([u8; 3], [u8; 3]) = if style.is_empty() {
+            match tag {
+                "button" => ([0xc0; 3], [0; 3]),
+                "select" => ([0, 0, 0x80], [0xff; 3]), // Selected row
+                "textarea" => ([0xff; 3], [0; 3]),
+                _ => panic!("unknown control {tag}"),
+            }
+        } else {
+            (fill, [0xff, 0xf1, 0xd6])
+        };
+        let mut bg = 0;
+        let mut ink = 0;
+        for row in bytes.chunks_exact(info.line_size).skip(4).take(28) {
+            for p in row[4 * 4..136 * 4].chunks_exact(4) {
+                bg += (p[..3] == background) as usize;
+                ink += (p[..3] == text) as usize;
+            }
+        }
+        assert!(bg > 3000 && ink >= 8, "{tag} [{style}] background={bg}, text={ink}");
+    }
+}
+
+#[test]
+fn form_palette_textarea() {
+    check_form_palette("textarea", "background:#26141f;color:#fff1d6", [38, 20, 31]);
+}
+
+#[test]
+fn form_palette_button() {
+    check_form_palette("button", "background:#1d2430;color:var(--text)", [29, 36, 48]);
+    check_form_palette("button", "background:transparent;color:var(--text)", [52, 32, 64]);
+}
+
+#[test]
+fn form_palette_select() {
+    check_form_palette("select", "background:#1d2430;color:var(--text)", [29, 36, 48]);
+    check_form_palette("select", "background:#26141f;color:#fff1d6", [38, 20, 31]);
+}
+
+// Lodestone permits one live document per process. Isolate each view from
+// the redirect test and other views when libtest runs two workers.
+fn form_palette_view(html: &str, check: impl FnOnce(lodestone::View<'static>)) {
+    let thread = std::thread::current();
+    let name = thread.name().unwrap();
+    if std::env::var("STELE_PALETTE_CASE").as_deref() != Ok(name) {
+        let run = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name])
+            .env("STELE_PALETTE_CASE", name)
+            .output().unwrap();
+        let report = String::from_utf8_lossy(&run.stdout);
+        assert!(run.status.success() && report.contains("1 passed"), "{report}{}", String::from_utf8_lossy(&run.stderr));
+        return;
+    }
+    let doc = lodestone::Document::html(html, lodestone::Viewport::new(240, 120)).unwrap();
+    check(lodestone::View::new(doc).unwrap());
+}
+
+/// R11-AC-3: ordinary button text must contribute exactly one widget caption.
+#[test]
+fn form_palette_transparent_button_single_caption() {
+    use protolith::{canvas::Canvas, font::{Font, Terminus}};
+    form_palette_view(
+        "<!doctype html><style>body{background:#1d2430}button{display:block;width:160px;height:36px;         border:0;padding:0;background:transparent;color:#fff1d6;text-align:left}</style><button>Hide</button>",
+        |mut view| {
+            let mut reference = Canvas::new(160, 36);
+            Terminus::REGULAR_16.draw(&mut reference, "Hide", 0, 0, 0xfff1d6);
+            let ink = |c: &Canvas| c.pixels().iter().filter(|&&p| p == 0xfff1d6).count();
+            assert_eq!(ink(view.draw().unwrap()), ink(&reference), "Hide glyph pixels");
+        },
+    );
+}
+
+/// R11-AC-4: Tab must visibly mark both controls even on the native shadow gray.
+#[test]
+fn form_palette_keyboard_focus_contrasts_with_gray() {
+    use protolith::x11::{Event, Key, WindowId};
+    form_palette_view(
+        "<!doctype html><style>button,select{display:block;width:160px;height:36px;         border:0;background:#808080;color:white}</style><button>Hide</button><select><option>A</option></select>",
+        |mut view| {
+            view.draw().unwrap();
+            let rects: Vec<_> = view.control_rects().collect();
+            assert_eq!(rects.len(), 2);
+            for r in rects {
+                let x = r.x as u32 + r.width / 2;
+                let y = r.y as u32 + 2;
+                assert_eq!(view.canvas().get(x, y), Some(0x808080));
+                view.handle(&Event::Key {
+                    window: WindowId::from_xid(1), key: Key::Tab, keysym: 0, keycode: 0,
+                    pressed: true, repeat: false, modifiers: Default::default(),
+                }).unwrap();
+                assert!(view.control_focused());
+                let ring = view.draw().unwrap().get(x, y).unwrap();
+                assert_ne!(ring, 0x808080, "invisible focus at {r:?}");
+            }
+        },
+    );
+}
+
+/// R11-AC-4: wrapping an unstyled button caption in a span keeps the native face.
+#[test]
+fn form_palette_unstyled_nested_button_keeps_native_face() {
+    form_palette_view(
+        "<!doctype html><style>body{background:#1d2430}</style><button><span>Save</span></button>",
+        |mut view| {
+            let canvas = view.draw().unwrap();
+            let face = canvas.pixels().iter().filter(|&&p| p == 0xc0c0c0).count();
+            assert!(face > 300, "native button face has only {face} pixels");
+        },
+    );
+}
+
+/// R11-AC-3: hidden controls leave the strip blank, but a descendant can opt back in.
+#[test]
+fn form_palette_hidden_controls_respect_visibility_override() {
+    form_palette_view(
+        r#"<!doctype html><style>
+        body{margin:0;background:#141922}header{height:60px}
+        body.starting :is(header label,#views,footer){visibility:hidden}
+        button,select{background:#1d2430;color:#fff1d6}
+        footer button{visibility:visible}
+        </style><body class="starting"><header>
+        <span id="views"><button>Scene</button></span>
+        <label><select><option>View</option></select></label>
+        </header><footer><button>Show</button></footer>"#,
+        |mut view| {
+            let canvas = view.draw().unwrap();
+            let (strip, footer) = canvas.pixels().split_at(240 * 60);
+            assert!(strip.iter().all(|&p| p == 0x141922), "hidden controls painted");
+            assert!(footer.contains(&0xfff1d6), "visible button caption missing");
+        },
+    );
+}
+
+/// R11-AC-4: the first Tab skips the hidden header button and focuses Show.
+#[test]
+fn form_palette_tab_skips_hidden_button() {
+    use protolith::x11::{Event, Key, WindowId};
+    form_palette_view(
+        "<!doctype html><style>
+        body{margin:0}header,footer{visibility:hidden}header{height:60px}
+        button{display:block;width:160px;height:36px;border:0;background:#1d2430;color:white}
+        footer button{visibility:visible}
+        </style><header><button>Scene</button></header><footer><button>Show</button></footer>",
+        |mut view| {
+            view.draw().unwrap();
+            let r = view.control_rects()
+                .find(|r| r.width > 0 && r.height > 0)
+                .expect("Show must have a visible button rect");
+            assert!(r.y >= 60, "first visible button must be below the hidden header: {r:?}");
+            let x = r.x as u32 + r.width / 2;
+            let y = r.y as u32 + 2;
+            assert_eq!(view.canvas().get(x, y), Some(0x1d2430));
+            view.handle(&Event::Key {
+                window: WindowId::from_xid(1), key: Key::Tab, keysym: 0, keycode: 0,
+                pressed: true, repeat: false, modifiers: Default::default(),
+            }).unwrap();
+            assert!(view.control_focused());
+            assert_ne!(view.draw().unwrap().get(x, y).unwrap(), 0x1d2430, "Show lacks focus");
+        },
+    );
+}
+
+/// R11-AC-4: clicking a visible label cannot focus its hidden field.
+#[test]
+fn form_palette_label_click_skips_hidden_field() {
+    use protolith::x11::{Event, MouseButton, WindowId};
+    form_palette_view(
+        "<!doctype html><label for=q style='color:#123456'>Search</label>\
+         <input id=q style='visibility:hidden'>",
+        |mut view| {
+            let ink = view.draw().unwrap().pixels().iter()
+                .position(|&p| p == 0x123456).expect("visible Search label");
+            let (x, y) = ((ink % 240) as i32, (ink / 240) as i32);
+            for pressed in [true, false] {
+                view.handle(&Event::Button {
+                    window: WindowId::from_xid(1), button: MouseButton::Left, pressed,
+                    x, y, root_x: x, root_y: y, modifiers: Default::default(), time: 0,
+                }).unwrap();
+            }
+            assert!(!view.control_focused(), "label focused the hidden field");
+        },
+    );
+}
+
+/// R11-AC-3: transparent caption ink leaves the button interior untouched.
+#[test]
+fn form_palette_transparent_foreground_hides_caption() {
+    form_palette_view(
+        "<!doctype html><button style='display:block;width:160px;height:36px;\
+         border:0;background:#1d2430;color:transparent'>Hide</button>",
+        |mut view| {
+            view.draw().unwrap();
+            let r = view.control_rects().next().expect("button");
+            let (x, y) = (r.x as u32, r.y as u32);
+            assert!((4..r.height - 4).all(|dy| (4..r.width - 4).all(|dx|
+                view.canvas().get(x + dx, y + dy) == Some(0x1d2430)
+            )), "transparent caption painted over the button face");
+        },
+    );
+}
+
+/// R11-AC-3/4: reverting the only author color restores the native button face.
+#[test]
+fn form_palette_reverted_color_keeps_native_face() {
+    form_palette_view(
+        "<!doctype html><style>button{color:red;color:revert}</style><button>Save</button>",
+        |mut view| {
+            let canvas = view.draw().unwrap();
+            let face = canvas.pixels().iter().filter(|&&p| p == 0xc0c0c0).count();
+            assert!(face > 300, "reverted button face has only {face} native pixels");
+        },
+    );
+}
+
 fn headless_pixels(tag: &str, html: &str) -> impl Fn(usize, usize) -> [u8; 4] {
     let source = std::env::temp_dir().join(format!("stele-r11-{tag}-{}.html", std::process::id()));
     let output = source.with_extension("png");
