@@ -626,3 +626,62 @@ fn form_palette_select() {
     check_form_palette("select", "background:#1d2430;color:var(--text)", [29, 36, 48]);
     check_form_palette("select", "background:#26141f;color:#fff1d6", [38, 20, 31]);
 }
+
+// Lodestone permits one live document per process. Isolate each view from
+// the redirect test and other views when libtest runs two workers.
+fn form_palette_view(html: &str, check: impl FnOnce(lodestone::View<'static>)) {
+    let thread = std::thread::current();
+    let name = thread.name().unwrap();
+    if std::env::var("STELE_PALETTE_CASE").as_deref() != Ok(name) {
+        let run = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name])
+            .env("STELE_PALETTE_CASE", name)
+            .output().unwrap();
+        let report = String::from_utf8_lossy(&run.stdout);
+        assert!(run.status.success() && report.contains("1 passed"), "{report}{}", String::from_utf8_lossy(&run.stderr));
+        return;
+    }
+    let doc = lodestone::Document::html(html, lodestone::Viewport::new(240, 120)).unwrap();
+    check(lodestone::View::new(doc).unwrap());
+}
+
+/// R11-AC-3: ordinary button text must contribute exactly one widget caption.
+#[test]
+fn form_palette_transparent_button_single_caption() {
+    use protolith::{canvas::Canvas, font::{Font, Terminus}};
+    form_palette_view(
+        "<!doctype html><style>body{background:#1d2430}button{display:block;width:160px;height:36px;         border:0;padding:0;background:transparent;color:#fff1d6;text-align:left}</style><button>Hide</button>",
+        |mut view| {
+            let mut reference = Canvas::new(160, 36);
+            Terminus::REGULAR_16.draw(&mut reference, "Hide", 0, 0, 0xfff1d6);
+            let ink = |c: &Canvas| c.pixels().iter().filter(|&&p| p == 0xfff1d6).count();
+            assert_eq!(ink(view.draw().unwrap()), ink(&reference), "Hide glyph pixels");
+        },
+    );
+}
+
+/// R11-AC-4: Tab must visibly mark both controls even on the native shadow gray.
+#[test]
+fn form_palette_keyboard_focus_contrasts_with_gray() {
+    use protolith::x11::{Event, Key, WindowId};
+    form_palette_view(
+        "<!doctype html><style>button,select{display:block;width:160px;height:36px;         border:0;background:#808080;color:white}</style><button>Hide</button><select><option>A</option></select>",
+        |mut view| {
+            view.draw().unwrap();
+            let rects: Vec<_> = view.control_rects().collect();
+            assert_eq!(rects.len(), 2);
+            for r in rects {
+                let x = r.x as u32 + r.width / 2;
+                let y = r.y as u32 + 2;
+                assert_eq!(view.canvas().get(x, y), Some(0x808080));
+                view.handle(&Event::Key {
+                    window: WindowId::from_xid(1), key: Key::Tab, keysym: 0, keycode: 0,
+                    pressed: true, repeat: false, modifiers: Default::default(),
+                }).unwrap();
+                assert!(view.control_focused());
+                let ring = view.draw().unwrap().get(x, y).unwrap();
+                assert_ne!(ring, 0x808080, "invisible focus at {r:?}");
+            }
+        },
+    );
+}
