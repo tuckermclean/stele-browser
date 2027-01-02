@@ -1,6 +1,6 @@
 //! Delegated TLS: `https://` served by exec'ing the user's own
 //! `openssl s_client` (zero cryptography in the binary — charter C2/D14).
-//! This module owns the CA-bundle resolution, the fail-closed flag probe,
+//! This module owns the CA-bundle resolution, mandatory peer verification,
 //! and `OpensslStream`, the child `ByteStream` the HTTP/1.1 framing code
 //! (`http1`) drives unchanged.
 
@@ -47,79 +47,6 @@ pub(crate) fn resolve_ca_file() -> Result<String, FetchError> {
     )))
 }
 
-/// Flags Stele's `s_client` invocation depends on. A binary missing any of
-/// these cannot verify safely, so https is UNAVAILABLE (fail closed).
-pub(crate) const REQUIRED_FLAGS: &[&str] = &[
-    "-connect", "-servername", "-verify_return_error",
-    "-verify_hostname", "-verify_ip", "-CAfile", "-quiet",
-];
-
-/// Bounded openssl-availability probe: runs the actual check on a helper thread
-/// and gives up after 10s, so a hung or broken `openssl` on PATH can't wedge
-/// the browser on first https use (this is the one spot in the module without
-/// the poll/IO_TIMEOUT guard the live transport uses).
-fn probe_uncached() -> Result<(), String> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = tx.send(run_openssl_probe());
-    });
-    match rx.recv_timeout(std::time::Duration::from_secs(10)) {
-        Ok(result) => result,
-        Err(_) => Err(
-            "openssl did not respond to `s_client -help` within 10s; https is \
-             unavailable. Install a working OpenSSL, or use the monolith-surf \
-             proxy. Nothing was fetched."
-                .to_string(),
-        ),
-    }
-}
-
-/// The actual `openssl s_client -help` invocation. stdin is /dev/null so a
-/// misbehaving binary can't block on our terminal; help text lands on stderr
-/// and the exit is non-zero — both are captured and accepted.
-fn run_openssl_probe() -> Result<(), String> {
-    let output = Command::new("openssl")
-        .arg("s_client")
-        .arg("-help")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output();
-    let output = match output {
-        Ok(o) => o,
-        Err(e) => {
-            return Err(format!(
-                "openssl could not be run ({e}); https is unavailable. Install OpenSSL, \
-                 or use the monolith-surf proxy. Nothing was fetched."
-            ));
-        }
-    };
-    let help = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    for flag in REQUIRED_FLAGS {
-        if !help.contains(flag) {
-            return Err(format!(
-                "this openssl's s_client is missing {flag} (it may be LibreSSL or too old); \
-                 https is unavailable. Install OpenSSL, or use the monolith-surf proxy. \
-                 Nothing was fetched."
-            ));
-        }
-    }
-    Ok(())
-}
-
-static PROBE: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
-
-/// Verify (once per process, cached) that openssl s_client is usable. Fail
-/// closed: any gap is a legible `FetchError::Tls`, never an unverified fetch.
-pub(crate) fn probe() -> Result<(), FetchError> {
-    let result = PROBE.get_or_init(probe_uncached);
-    result.clone().map_err(FetchError::Tls)
-}
-
 /// Per-read (and per-connect) timeout on the child's stdout pipe. Mirrors
 /// `http1`'s `IO_TIMEOUT`; a stalled TLS peer must not hang the browser.
 const IO_TIMEOUT: Duration = Duration::from_secs(15);
@@ -132,7 +59,10 @@ const MAX_STDERR_BYTES: usize = 64 * 1024;
 /// A single TLS connection, delegated to an `openssl s_client` child. `Write`
 /// is the plaintext request side (child stdin → TLS → server); `Read` is the
 /// response side (server → TLS → child stdout). One child per connection.
+#[derive(Debug)]
 pub(crate) struct OpensslStream {
+    received: bool,
+    closed: bool,
     child: Child,
     /// `Option` so `shutdown_write` can drop (close) it while we keep reading.
     stdin: Option<ChildStdin>,
@@ -142,10 +72,11 @@ pub(crate) struct OpensslStream {
 }
 
 /// Connect to `host:port` over TLS via `openssl s_client`, verifying against
-/// the resolved CA bundle. Fail-closed: probe first; any spawn/verify problem
+/// the resolved CA bundle. Fail-closed: any spawn/verify problem
 /// is a legible `FetchError::Tls`.
 pub(crate) fn connect(host: &str, port: u16) -> Result<OpensslStream, FetchError> {
-    probe()?; // fail closed before we ever open a socket
+    // Run the verified invocation itself. OpenSSL rejects unknown options
+    // before connecting; never retry with weaker flags or with plain HTTP.
     let ca = resolve_ca_file()?;
 
     let mut command = Command::new("openssl");
@@ -186,6 +117,8 @@ pub(crate) fn connect(host: &str, port: u16) -> Result<OpensslStream, FetchError
     let stderr = child.stderr.take();
 
     Ok(OpensslStream {
+        received: false,
+        closed: false,
         child,
         stdin,
         stdout,
@@ -195,6 +128,20 @@ pub(crate) fn connect(host: &str, port: u16) -> Result<OpensslStream, FetchError
 }
 
 impl OpensslStream {
+    /// No request is outstanding. Unsolicited plaintext, hangup, or any
+    /// poll error makes this pipe unsafe for the next exchange.
+    pub(super) fn idle_clean(&self) -> bool {
+        let mut fds = [PollFd::new(&self.stdout, PollFlags::IN)];
+        let zero = Timespec { tv_sec: 0, tv_nsec: 0 };
+        matches!(poll(&mut fds, Some(&zero)), Ok(0))
+    }
+
+    /// A timeout is not evidence of a stale pipe. Only EOF before the
+    /// first response byte or a broken request pipe permits a fresh GET.
+    pub(super) fn stale(&self) -> bool {
+        self.closed && !self.received
+    }
+
     /// Drain up to `MAX_STDERR_BYTES` of the child's stderr (openssl's verify
     /// reason) — MUST be called before `wait()` on the error path to avoid a
     /// full-pipe deadlock.
@@ -217,12 +164,11 @@ impl OpensslStream {
     /// `FetchError::Tls` folding in openssl's reason + the host; otherwise return
     /// the framing `fallback` unchanged. Called by `http1::send_one` (T4).
     pub(crate) fn tls_error_or(&mut self, fallback: FetchError) -> FetchError {
-        // If our own read timed out, the child may still be running — don't
-        // block on wait(); return the timeout and let Drop kill it.
-        if let FetchError::Io(ref m) = fallback {
-            if m.contains("timed out") {
-                return fallback;
-            }
+        // A framing error or timeout can leave a live peer waiting for the
+        // next request. Only collect diagnostics on a closed pipe, including
+        // when an unsupported option made the child exit before our write.
+        if !self.closed {
+            return fallback;
         }
         // Drain stderr BEFORE wait() (drain_stderr's invariant), then reap.
         let reason = self.drain_stderr();
@@ -242,7 +188,7 @@ impl OpensslStream {
                 reason
             };
             FetchError::Tls(format!(
-                "TLS connection to {} failed ({detail}). Nothing was fetched.",
+                "openssl TLS connection to {} failed ({detail}). Nothing was fetched.",
                 self.host
             ))
         } else {
@@ -263,14 +209,22 @@ impl Read for OpensslStream {
         if n == 0 {
             return Err(io::Error::new(io::ErrorKind::TimedOut, "openssl child read timed out"));
         }
-        self.stdout.read(buf)
+        let n = self.stdout.read(buf)?;
+        self.received |= n != 0;
+        self.closed = n == 0;
+        Ok(n)
     }
 }
 
 impl Write for OpensslStream {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.received = false;
         match self.stdin.as_mut() {
-            Some(s) => s.write(buf),
+            Some(s) => {
+                let result = s.write(buf);
+                self.closed = matches!(&result, Err(e) if e.kind() == io::ErrorKind::BrokenPipe);
+                result
+            }
             None => Err(io::Error::new(
                 io::ErrorKind::BrokenPipe,
                 "openssl child stdin already closed",
@@ -340,37 +294,89 @@ mod tests {
         }
     }
 
-    // Build a stub `openssl` in a temp dir; return the dir to prepend to PATH.
-    fn stub_openssl_dir(help_text: &str) -> std::path::PathBuf {
-        use std::io::Write;
+    // F06-AC-3: advertise every option, but reject -verify_ip at connection time.
+    // A client that silently drops verification would receive a successful response.
+    fn stub_openssl_dir(dir: &Path) {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("stele-stub-openssl-{}", help_text.len()));
-        let _ = std::fs::create_dir_all(&dir);
-        let script = format!("#!/bin/sh\ncat >&2 <<'EOF'\n{help_text}\nEOF\nexit 1\n");
         let bin = dir.join("openssl");
-        let mut f = std::fs::File::create(&bin).unwrap();
-        f.write_all(script.as_bytes()).unwrap();
-        let mut perms = f.metadata().unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&bin, perms).unwrap();
-        dir
+        std::fs::write(
+            &bin,
+            r#"#!/bin/sh
+printf '%s\n' "$*" >> "$STELE_F06_STUB/calls"
+case " $* " in
+    *" -help "*)
+        echo '-connect -servername -verify_return_error -verify_hostname -verify_ip -CAfile -quiet' >&2
+        exit 0 ;;
+    *" -verify_ip "*)
+        echo 'openssl s_client: Unknown option: -verify_ip' >&2
+        exit 1 ;;
+esac
+printf 'HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok'
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(bin, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     #[test]
     fn probe_fails_closed_when_a_required_flag_is_missing() {
-        // Mutates PATH → serialize with the CA tests via ENV_LOCK. Calls
-        // probe_uncached (NOT the cached probe()) so it never pollutes the
-        // OnceLock that connect() uses.
+        use crate::fetch::{http1::Http1Client, Fetch, Request, Url};
+
         let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-        let help = "-connect -servername -verify_return_error -verify_hostname -CAfile -quiet"; // no -verify_ip
-        let dir = stub_openssl_dir(help);
-        let old = std::env::var("PATH").unwrap_or_default();
-        std::env::set_var("PATH", format!("{}:{}", dir.display(), old));
-        let result = probe_uncached();
-        std::env::set_var("PATH", old);
-        let msg = result.expect_err("missing -verify_ip must fail closed");
-        assert!(msg.contains("-verify_ip"), "message: {msg}");
-        assert!(msg.to_lowercase().contains("openssl"), "message: {msg}");
+        // Run in a fresh process so another TLS test cannot warm the probe cache
+        // and hide a -help call. PATH and STELE_CA_FILE die with the child.
+        if std::env::var_os("STELE_F06_STUB").is_some() {
+            let mut client = Http1Client::new();
+            let request = Request::get(Url::new("https://127.0.0.1/"));
+            let results = [client.fetch(&request), client.fetch(&request)];
+            for result in results {
+                match result.expect_err("F06-AC-3: unsupported -verify_ip must fail closed") {
+                    FetchError::Tls(msg) => {
+                        assert!(msg.contains("-verify_ip"), "F06-AC-3: {msg}");
+                        assert!(msg.to_lowercase().contains("openssl"), "F06-AC-3: {msg}");
+                    }
+                    other => panic!("F06-AC-3: expected TLS error, got {other:?}"),
+                }
+            }
+            return;
+        }
+
+        struct Scratch(std::path::PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("stele-f06-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let _scratch = Scratch(dir.clone());
+        stub_openssl_dir(&dir);
+        let output = Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg(std::thread::current().name().unwrap())
+            .arg("--test-threads=1")
+            .env("STELE_F06_STUB", &dir)
+            .env("PATH", &dir)
+            .env("STELE_CA_FILE", dir.join("openssl"))
+            .output()
+            .unwrap();
+        let calls = std::fs::read_to_string(dir.join("calls")).unwrap_or_default();
+        assert!(
+            !calls.split_whitespace().any(|arg| arg == "-help"),
+            "F06-AC-3: unexpected help probe: {calls}"
+        );
+        assert!(
+            output.status.success(),
+            "F06-AC-3: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(calls.lines().count(), 2, "F06-AC-3: {calls}");
+        for call in calls.lines() {
+            assert!(call.starts_with("s_client "), "F06-AC-3: {call}");
+            assert!(call.contains("-connect 127.0.0.1:443"), "F06-AC-3: {call}");
+            assert!(call.contains("-verify_ip 127.0.0.1"), "F06-AC-3: {call}");
+        }
     }
 
     #[test]

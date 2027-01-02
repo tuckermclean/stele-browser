@@ -365,6 +365,10 @@ pub fn submit(base: &str, form: Submission) -> Result<Request, String> {
         }
         url.push_str(fragment);
         req.url = Url::new(url);
+        // Isolate GET forms from reuse and retry even after HTTP redirects to HTTPS.
+        if matches!(req.url.scheme().as_str(), "http" | "https") {
+            req.headers.push(("Connection".into(), "close".into()));
+        }
     }
     Ok(req)
 }
