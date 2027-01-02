@@ -882,12 +882,15 @@
              return data;
 --- a/core/layout-generated.c
 +++ b/core/layout-generated.c
-@@ -11466,18 +11466,34 @@
+@@ -11464,20 +11464,36 @@
 
- /* First line after 'after' with this name, incl. area -start/-end names; 0 if none. */
+ static const grid_lines *g_grid_lines;
+
+-/* First line after 'after' with this name, incl. area -start/-end names; 0 if none. */
++/* Each side independently uses its first matching line, even if the two coincide. */
  static int
 -grid_named_line(const char *name, gsize len, int after)
-+grid_named_line(const char *name, gsize len, int after, gboolean end_side)
++grid_named_line(const char *name, gsize len, gboolean end_side)
  {
      const grid_lines *gl = g_grid_lines;
      if (!gl || !name || !len) return 0;
@@ -900,7 +903,7 @@
 -            if (ln->line > after && strlen(ln->name) == len &&
 -                strncmp(ln->name, name, len) == 0)
 -                return ln->line;
-+            if (ln->line <= after || strncmp(ln->name, name, len)) continue;
++            if (strncmp(ln->name, name, len)) continue;
 +            if (strcmp(ln->name + len, suffix) == 0) return ln->line;
 +            if (!ln->name[len] && !literal) literal = ln->line;
          }
@@ -914,14 +917,19 @@
 +            int start = gl->row_axis ? a->r0 + 1 : a->c0 + 1;
 +            int end = gl->row_axis ? a->r1 + 2 : a->c1 + 2;
 +            int line = end_side ? end : start;
-+            if (line > after) return line;
++            return line;
 +        }
 +    }
 +    if (literal) return literal;
      if (gl->areas && len > 4) {
          gsize base = 0;
          gboolean want_end = FALSE;
-@@ -11499,24 +11515,12 @@
+@@ -11495,28 +11511,16 @@
+                     continue;
+                 int line = gl->row_axis ? (want_end ? a->r1 + 2 : a->r0 + 1)
+                                         : (want_end ? a->c1 + 2 : a->c0 + 1);
+-                if (line > after) return line;
++                return line;
              }
          }
      }
@@ -943,7 +951,7 @@
  /* Resolves a grid line (integer, negative, or name) to a 1-based line number; 0 if invalid. */
  static int
 -grid_resolve_line_from(const char *s, int n_tracks, int after)
-+grid_resolve_line_from(const char *s, int n_tracks, int after, gboolean end_side)
++grid_resolve_line(const char *s, int n_tracks, gboolean end_side)
  {
      if (!s) return 0;
      while (*s == ' ') s++;
@@ -956,7 +964,7 @@
 -        return 0;
 +        if (len == 4 && (!g_ascii_strncasecmp(s, "auto", 4) ||
 +                         !g_ascii_strncasecmp(s, "span", 4))) return 0;
-+        return grid_named_line(s, len, after, end_side);
++        return grid_named_line(s, len, end_side);
      }
      while (end && *end == ' ') end++;
      if (!end || *end != '\0' || n == 0) return 0;
@@ -965,17 +973,34 @@
  grid_resolve_line_number(const char *s, int n_tracks)
  {
 -    return grid_resolve_line_from(s, n_tracks, 0);
-+    return grid_resolve_line_from(s, n_tracks, 0, FALSE);
++    return grid_resolve_line(s, n_tracks, FALSE);
  }
 
  #define NS_GRID_ROWS_MAX 4096
-@@ -11574,22 +11578,39 @@
+@@ -11550,6 +11554,15 @@
+     return ns_parse_int(s, 1, 1, NS_GRID_ROWS_MAX);
+ }
+
++/* A coincident end becomes auto (one track). Reversed lines swap sides. */
++static void
++grid_set_end(int end, int *start, int *span)
++{
++    int first = *start + 1;
++    if (end < first) *start = end - 1;
++    *span = end == first ? 1 : abs(end - first);
++}
++
+ /* Parses a grid-row/grid-column shorthand into 0-based start and span; TRUE if start is set. */
+ static int
+ grid_pos_span(const ns_css_value *v, int n_tracks,
+@@ -11574,22 +11587,39 @@
          if (g_str_has_prefix(b, "span ")) {
              *out_span = grid_parse_span(b + 5);
          } else {
 -            int e = grid_resolve_line_from(b, n_tracks, n > 0 ? n : 0);
-+            int e = grid_resolve_line_from(b, n_tracks, n, TRUE);
-             if (n > 0 && e > n) *out_span = e - n;
+-            if (n > 0 && e > n) *out_span = e - n;
++            int e = grid_resolve_line(b, n_tracks, TRUE);
++            if (n > 0 && e > 0) grid_set_end(e, out_start, out_span);
          }
          return n > 0;
      }
@@ -984,8 +1009,8 @@
 +    if (n > 0) {
 +        *out_start = n - 1;
 +        /* A single custom ident supplies both sides of the shorthand. */
-+        int e = grid_resolve_line_from(s, n_tracks, n, TRUE);
-+        if (e > n) *out_span = e - n;
++        int e = grid_resolve_line(s, n_tracks, TRUE);
++        if (e > 0) grid_set_end(e, out_start, out_span);
 +        return 1;
 +    }
      return 0;
@@ -993,12 +1018,12 @@
 
  static int
 -grid_line_num(const ns_css_value *v, int n_tracks, int after)
-+grid_line_num(const ns_css_value *v, int n_tracks, int after, gboolean end_side)
++grid_line_num(const ns_css_value *v, int n_tracks, gboolean end_side)
  {
      if (!v || v->kind != NS_CSS_V_KEYWORD || !v->u.keyword) return 0;
      if (g_str_has_prefix(v->u.keyword, "span ")) return 0;
 -    return grid_resolve_line_from(v->u.keyword, n_tracks, after);
-+    return grid_resolve_line_from(v->u.keyword, n_tracks, after, end_side);
++    return grid_resolve_line(v->u.keyword, n_tracks, end_side);
 +}
 +
 +/* Only custom identifiers propagate to omitted grid placement values. */
@@ -1013,7 +1038,7 @@
  }
 
  /* Extracts one axis's start and span from grid-area; TRUE when the start is explicit. */
-@@ -11604,6 +11625,8 @@
+@@ -11604,6 +11634,8 @@
      while (parts[n]) n++;
      char *sstr = row_axis ? (n > 0 ? parts[0] : NULL)
                            : (n > 1 ? parts[1] : NULL);
@@ -1022,7 +1047,7 @@
      char *estr = row_axis ? (n > 2 ? parts[2] : NULL)
                            : (n > 3 ? parts[3] : NULL);
      int got = 0;
-@@ -11618,21 +11641,13 @@
+@@ -11618,22 +11650,14 @@
              got = 1;
          }
      }
@@ -1042,22 +1067,31 @@
              *out_span = grid_parse_span(es + 5);
          } else if (got) {
 -            int e = grid_resolve_line_from(es, n_tracks, *out_start + 1);
-+            int e = grid_resolve_line_from(es, n_tracks, *out_start + 1, TRUE);
-             if (e > *out_start + 1) *out_span = e - (*out_start + 1);
+-            if (e > *out_start + 1) *out_span = e - (*out_start + 1);
++            int e = grid_resolve_line(es, n_tracks, TRUE);
++            if (e > 0) grid_set_end(e, out_start, out_span);
          }
      }
-@@ -11654,8 +11669,8 @@
+     g_strfreev(parts);
+@@ -11654,13 +11678,13 @@
      if (grid_area_axis_pos(st, start_prop == NS_CSS_GRID_ROW_START, n_tracks,
                             out_start, out_span))
          return 1;
 -    int sl = grid_line_num(ns_style_get(st, start_prop), n_tracks, 0);
 -    int el = grid_line_num(ns_style_get(st, end_prop), n_tracks, sl);
-+    int sl = grid_line_num(ns_style_get(st, start_prop), n_tracks, 0, FALSE);
-+    int el = grid_line_num(ns_style_get(st, end_prop), n_tracks, sl, TRUE);
++    int sl = grid_line_num(ns_style_get(st, start_prop), n_tracks, FALSE);
++    int el = grid_line_num(ns_style_get(st, end_prop), n_tracks, TRUE);
      if (sl > 0) {
          *out_start = sl - 1;
          const ns_css_value *ev = ns_style_get(st, end_prop);
-@@ -14994,7 +15009,7 @@
+-        if (el > sl)
+-            *out_span = el - sl;
++        if (el > 0)
++            grid_set_end(el, out_start, out_span);
+         else if (ev && ev->kind == NS_CSS_V_KEYWORD && ev->u.keyword &&
+                  g_str_has_prefix(ev->u.keyword, "span "))
+             *out_span = grid_parse_span(ev->u.keyword + 5);
+@@ -14994,7 +15018,7 @@
 
  /* Resolves a grid line for abspos placement: 0 for auto/span, sentinels when out of range. */
  static int
@@ -1066,16 +1100,16 @@
  {
      if (!tok) return 0;
      while (*tok == ' ') tok++;
-@@ -15012,7 +15027,7 @@
+@@ -15012,7 +15036,7 @@
          if (n > explicit_tracks + 1) return past_end;
          return (int)n;
      }
 -    int named = grid_resolve_line_from(tok, explicit_tracks, 0);
-+    int named = grid_resolve_line_from(tok, explicit_tracks, 0, end_side);
++    int named = grid_resolve_line(tok, explicit_tracks, end_side);
      if (named < 1) return past_end;
      if (named > explicit_tracks + 1) return past_end;
      return named;
-@@ -15033,6 +15048,7 @@
+@@ -15033,6 +15057,7 @@
          int n = 0;
          while (parts[n]) n++;
          int si = row_axis ? 0 : 1, ei = row_axis ? 2 : 3;
@@ -1083,7 +1117,7 @@
          if (si < n) start_tok = g_strstrip(g_strdup(parts[si]));
          if (ei < n) end_tok = g_strstrip(g_strdup(parts[ei]));
          g_strfreev(parts);
-@@ -15052,6 +15068,7 @@
+@@ -15052,6 +15077,7 @@
              start_tok = g_strstrip(g_strdup(sh->u.keyword));
          }
      }
@@ -1091,7 +1125,7 @@
      const ns_css_value *sv =
          ns_style_get(st, row_axis ? NS_CSS_GRID_ROW_START : NS_CSS_GRID_COLUMN_START);
      const ns_css_value *ev =
-@@ -15064,8 +15081,8 @@
+@@ -15064,8 +15090,8 @@
          g_free(end_tok);
          end_tok = g_strdup(ev->u.keyword);
      }
@@ -1128,15 +1162,16 @@
  /* Clips to the content box radii and basic clip-path shapes; TRUE if clipped. */
  static gboolean
  apply_box_content_clip(gfx_t *cr, const ns_box *b)
-@@ -5051,9 +5068,29 @@
+@@ -5051,9 +5068,38 @@
          gfx_clip(cr);
          clipped = TRUE;
      } else if (g_ascii_strncasecmp(cp, "ellipse", 7) == 0) {
-+        if (!(w > 0 && h > 0)) return clipped;
++        if (!(w > 0 && h > 0) || !isfinite(w) || !isfinite(h) ||
++            !isfinite(cx) || !isfinite(cy)) return clipped;
 +        double rx = w / 2.0, ry = h / 2.0;
 +        double x, y, dx = rx, dy = ry;
 +        const char *p = cp[7] == '(' ? ellipse_pair(cp + 8, w, h, &x, &y) : NULL;
-+        if (p && x > 0 && y > 0) {
++        if (p && x >= 0 && y >= 0) {
 +            const char *next = paint_font_feature_skip_ws(p);
 +            if (next != p && !g_ascii_strncasecmp(next, "at", 2) &&
 +                g_ascii_isspace((unsigned char)next[2])) {
@@ -1146,12 +1181,20 @@
 +            /* Commit only a complete shape, otherwise keep the inscribed oval. */
 +            if (next && *next == ')' && !*paint_font_feature_skip_ws(next + 1) &&
 +                isfinite(b->x + dx) && isfinite(b->y + dy)) {
++                if (x == 0 || y == 0) {
++                    /* No edges give an empty clip without a singular transform. */
++                    gfx_new_path(cr);
++                    gfx_clip(cr);
++                    return TRUE;
++                }
 +                rx = x;
 +                ry = y;
 +                cx = b->x + dx;
 +                cy = b->y + dy;
 +            }
 +        }
++        /* Keep extreme percentages out of the rasterizer's integer bounds. */
++        if (fabs(cx) > G_MAXINT - rx || fabs(cy) > G_MAXINT - ry) return clipped;
          gfx_save(cr);
          gfx_translate(cr, cx, cy);
 -        gfx_scale(cr, w / 2.0, h / 2.0);
