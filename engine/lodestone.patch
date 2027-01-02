@@ -123,17 +123,42 @@
  const char *m32_value(const ns_node *node)
  {
      return node ? ns_node_editable_value(node) : NULL;
-@@ -2324,6 +2383,9 @@
+@@ -2199,6 +2258,14 @@
+     if (node && value) ns_node_set_editable_value(node, value);
+     m30_relayout_images(d);
+     d->reset_view = TRUE;
++}
++
++/* A descendant can override inherited visibility. Check its computed style. */
++static int stele_control_hidden(const m13_doc *d, const ns_node *n)
++{
++    const ns_style *st = d->styles ? g_hash_table_lookup(d->styles, n) : NULL;
++    const char *vis = st ? ns_style_keyword(st, NS_CSS_VISIBILITY) : NULL;
++    return vis && (!strcmp(vis, "hidden") || !strcmp(vis, "collapse"));
+ }
+
+ const ns_node *m32_tab(m13_doc *d, const ns_node *node, int reverse)
+@@ -2212,8 +2279,9 @@
+             after = TRUE;
+             continue;
+         }
+-        if (!m32_control_kind(n) || (!ns_box_find(d->root,n) &&
+-            !ns_box_inline_rect_for_dom(d->root,n,NULL,NULL,NULL,NULL)))
++        if (!m32_control_kind(n) || stele_control_hidden(d, n)) continue;
++        if (!ns_box_find(d->root,n) &&
++            !ns_box_inline_rect_for_dom(d->root,n,NULL,NULL,NULL,NULL))
+             continue;
+         if (!first) first = n;
+         if (!reverse && after) return n;
+@@ -2324,6 +2392,7 @@
  /* Presentation stays in Rust. Return scalar geometry, never a layout pointer. */
  int lode_control_rect(m13_doc *d,const ns_node *n,int scroll,int *out) {
      if(!d || d!=active || !n || !out) return 0;
-+    const ns_style *st=d->styles?g_hash_table_lookup(d->styles,n):NULL;
-+    const char *vis=st?ns_style_keyword(st,NS_CSS_VISIBILITY):NULL;
-+    if(vis && (!strcmp(vis,"hidden") || !strcmp(vis,"collapse"))) return 0;
++    if (stele_control_hidden(d, n)) return 0;
      for(unsigned i=0;i<d->widget_count;i++) {
          const struct widget_area *a=&d->widgets[i];
          if(a->owner!=n)continue;
-@@ -2354,10 +2416,26 @@
+@@ -2354,10 +2423,26 @@
      return ns_element_get_attr(n,key);
  }
 
@@ -163,7 +188,7 @@
  }
 
  int lode_checked(const ns_node *n) {return ns_input_is_checked(n);}
-@@ -2415,3 +2493,5 @@
+@@ -2415,3 +2500,5 @@
      ns_element_set_attr(node,"data-nd-checked","1");
      m32_edit(d,NULL,NULL,0);
  }
