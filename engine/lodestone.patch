@@ -123,7 +123,17 @@
  const char *m32_value(const ns_node *node)
  {
      return node ? ns_node_editable_value(node) : NULL;
-@@ -2354,10 +2413,26 @@
+@@ -2324,6 +2383,9 @@
+ /* Presentation stays in Rust. Return scalar geometry, never a layout pointer. */
+ int lode_control_rect(m13_doc *d,const ns_node *n,int scroll,int *out) {
+     if(!d || d!=active || !n || !out) return 0;
++    const ns_style *st=d->styles?g_hash_table_lookup(d->styles,n):NULL;
++    const char *vis=st?ns_style_keyword(st,NS_CSS_VISIBILITY):NULL;
++    if(vis && (!strcmp(vis,"hidden") || !strcmp(vis,"collapse"))) return 0;
+     for(unsigned i=0;i<d->widget_count;i++) {
+         const struct widget_area *a=&d->widgets[i];
+         if(a->owner!=n)continue;
+@@ -2354,10 +2416,26 @@
      return ns_element_get_attr(n,key);
  }
 
@@ -153,7 +163,7 @@
  }
 
  int lode_checked(const ns_node *n) {return ns_input_is_checked(n);}
-@@ -2415,3 +2490,5 @@
+@@ -2415,3 +2493,5 @@
      ns_element_set_attr(node,"data-nd-checked","1");
      m32_edit(d,NULL,NULL,0);
  }
