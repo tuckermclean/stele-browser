@@ -365,6 +365,10 @@ pub fn submit(base: &str, form: Submission) -> Result<Request, String> {
         }
         url.push_str(fragment);
         req.url = Url::new(url);
+        // Keep even empty HTTPS forms out of reuse and retry across redirects.
+        if req.url.scheme() == "https" {
+            req.headers.push(("Connection".into(), "close".into()));
+        }
     }
     Ok(req)
 }
