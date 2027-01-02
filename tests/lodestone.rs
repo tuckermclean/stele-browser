@@ -558,3 +558,65 @@ fn short_page_fills_5000px_viewport_with_opaque_white_below_content() {
         assert_eq!(pixel, &[255, 255, 255, 255], "final row at x={x}");
     }
 }
+
+fn headless_pixels(tag: &str, html: &str) -> impl Fn(usize, usize) -> [u8; 4] {
+    let source = std::env::temp_dir().join(format!("stele-r11-{tag}-{}.html", std::process::id()));
+    let output = source.with_extension("png");
+    fs::write(&source, html).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_stele"))
+        .args(["--headless", "--dump-png", "--viewport-height", "600"])
+        .arg(&source)
+        .arg(&output)
+        .output()
+        .unwrap();
+    fs::remove_file(source).unwrap();
+    let png = fs::read(&output);
+    if png.is_ok() {
+        fs::remove_file(output).unwrap();
+    }
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    let png = png.unwrap();
+    let mut reader = png::Decoder::new(&png[..]).read_info().unwrap();
+    let mut bytes = vec![0; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut bytes).unwrap();
+    assert_eq!((info.width, info.height), (800, 600));
+    assert_eq!(info.color_type, png::ColorType::Rgba);
+    move |x, y| bytes[(y * 800 + x) * 4..][..4].try_into().unwrap()
+}
+
+/// R11-AC-3: each bare grid name spans its paired start and end lines.
+#[test]
+fn comparison_grid_named_columns_and_rows() {
+    let pixel = headless_pixels("grid", r#"<!doctype html><style>
+        body{margin:0}
+        main{display:grid;width:320px;background:#ffffff;
+             grid-template-columns:80px [panel-start] 80px 80px [panel-end] 80px;
+             grid-template-rows:40px [band-start] 40px 40px [band-end] 40px}
+        .control{grid-column:4;grid-row:1;background:#123456}
+        .item{grid-column:panel;grid-row:band;background:#cc3300}
+        </style><main><div class="control"></div><div class="item"></div></main>"#);
+    assert_eq!(pixel(280, 20), [0x12, 0x34, 0x56, 255], "numeric control");
+    let ink = [0xcc, 0x33, 0, 255];
+    let paper = [255; 4];
+    assert_eq!([40, 120, 200, 280].map(|x| pixel(x, 60)), [paper, ink, ink, paper], "columns");
+    assert_eq!([20, 60, 100, 140].map(|y| pixel(120, y)), [paper, ink, ink, paper], "rows");
+}
+
+/// R11-AC-3: the wide ellipse is centered on the bottom edge of the box.
+#[test]
+fn comparison_ellipse_percentage_radii_and_center() {
+    let pixel = headless_pixels("ellipse", r#"<!doctype html><style>
+        body{margin:0;background:#228844}
+        main{width:400px;height:200px;background:#123456;
+             clip-path:ellipse(75% 100% at 50% 100%)}
+        </style><main></main>"#);
+    let ink = [0x12, 0x34, 0x56, 255];
+    let paper = [0x22, 0x88, 0x44, 255];
+    assert_eq!(pixel(8, 8), paper, "top corner");
+    // At quarter width the arc crosses y = 11.4px.
+    assert_eq!(pixel(100, 2), paper, "above arc");
+    assert_eq!(pixel(100, 24), ink, "below arc");
+    assert_eq!(pixel(200, 199), ink, "bottom center");
+    assert_eq!(pixel(8, 199), ink, "bottom left");
+    assert_eq!(pixel(391, 199), ink, "bottom right");
+}
