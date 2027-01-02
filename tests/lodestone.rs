@@ -558,3 +558,157 @@ fn short_page_fills_5000px_viewport_with_opaque_white_below_content() {
         assert_eq!(pixel, &[255, 255, 255, 255], "final row at x={x}");
     }
 }
+
+fn headless_pixels(tag: &str, html: &str) -> impl Fn(usize, usize) -> [u8; 4] {
+    let source = std::env::temp_dir().join(format!("stele-r11-{tag}-{}.html", std::process::id()));
+    let output = source.with_extension("png");
+    fs::write(&source, html).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_stele"))
+        .args(["--headless", "--dump-png", "--viewport-height", "600"])
+        .arg(&source)
+        .arg(&output)
+        .output()
+        .unwrap();
+    fs::remove_file(source).unwrap();
+    let png = fs::read(&output);
+    if png.is_ok() {
+        fs::remove_file(output).unwrap();
+    }
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    let png = png.unwrap();
+    let mut reader = png::Decoder::new(&png[..]).read_info().unwrap();
+    let mut bytes = vec![0; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut bytes).unwrap();
+    assert_eq!((info.width, info.height), (800, 600));
+    assert_eq!(info.color_type, png::ColorType::Rgba);
+    move |x, y| bytes[(y * 800 + x) * 4..][..4].try_into().unwrap()
+}
+
+/// R11-AC-3: each bare grid name spans its paired start and end lines.
+#[test]
+fn comparison_grid_named_columns_and_rows() {
+    let pixel = headless_pixels("grid", r#"<!doctype html><style>
+        body{margin:0}
+        main{display:grid;width:320px;background:#ffffff;
+             grid-template-columns:80px [panel-start] 80px 80px [panel-end] 80px;
+             grid-template-rows:40px [band-start] 40px 40px [band-end] 40px}
+        .control{grid-column:4;grid-row:1;background:#123456}
+        .item{grid-column:panel;grid-row:band;background:#cc3300}
+        </style><main><div class="control"></div><div class="item"></div></main>"#);
+    assert_eq!(pixel(280, 20), [0x12, 0x34, 0x56, 255], "numeric control");
+    let ink = [0xcc, 0x33, 0, 255];
+    let paper = [255; 4];
+    assert_eq!([40, 120, 200, 280].map(|x| pixel(x, 60)), [paper, ink, ink, paper], "columns");
+    assert_eq!([20, 60, 100, 140].map(|y| pixel(120, y)), [paper, ink, ink, paper], "rows");
+}
+
+/// R11-AC-3: the wide ellipse is centered on the bottom edge of the box.
+#[test]
+fn comparison_ellipse_percentage_radii_and_center() {
+    let pixel = headless_pixels("ellipse", r#"<!doctype html><style>
+        body{margin:0;background:#228844}
+        main{width:400px;height:200px;background:#123456;
+             clip-path:ellipse(75% 100% at 50% 100%)}
+        </style><main></main>"#);
+    let ink = [0x12, 0x34, 0x56, 255];
+    let paper = [0x22, 0x88, 0x44, 255];
+    assert_eq!(pixel(8, 8), paper, "top corner");
+    // At quarter width the arc crosses y = 11.4px.
+    assert_eq!(pixel(100, 2), paper, "above arc");
+    assert_eq!(pixel(100, 24), ink, "below arc");
+    assert_eq!(pixel(200, 199), ink, "bottom center");
+    assert_eq!(pixel(8, 199), ink, "bottom left");
+    assert_eq!(pixel(391, 199), ink, "bottom right");
+}
+
+/// R11-AC-3: a coincident first end resets to auto even when the name repeats.
+#[test]
+fn comparison_grid_coincident_duplicate_end() {
+    let pixel = headless_pixels("grid-duplicate", r#"<!doctype html><style>
+        body{margin:0}
+        main{display:grid;width:120px;background:#ffffff;
+             grid-template-columns:[p-start p-end] 40px 40px [p-end] 40px;
+             grid-template-rows:40px}
+        div{grid-column:p;grid-row:1;background:#cc3300}
+        </style><main><div></div></main>"#);
+    let ink = [0xcc, 0x33, 0, 255];
+    let paper = [255; 4];
+    assert_eq!([0, 39, 40, 79, 100].map(|x| pixel(x, 20)),
+               [ink, ink, paper, paper, paper], "only the first track");
+}
+
+/// R11-AC-3: a zero horizontal radius clips the entire block.
+#[test]
+fn comparison_ellipse_zero_horizontal_radius() {
+    let pixel = headless_pixels("ellipse-zero", r#"<!doctype html><style>
+        body{margin:0;background:#228844}
+        div{width:300px;height:100px;background:#123456}
+        .clipped{clip-path:ellipse(0% 100% at 50% 100%)}
+        </style><div class="clipped"></div><div></div>"#);
+    let paper = [0x22, 0x88, 0x44, 255];
+    assert_eq!(pixel(150, 150), [0x12, 0x34, 0x56, 255], "unclipped control");
+    assert_eq!(pixel(310, 50), paper, "background control");
+    assert_eq!(pixel(150, 50), paper, "block center");
+    assert_eq!(pixel(150, 99), paper, "just inside the bottom center");
+}
+
+/// R11-AC-3: step down from the next width only when its estimated pixels exceed the cap.
+#[test]
+fn comparison_srcset_width_respects_decode_budget() {
+    // Keep the actual PNGs tiny so the colors identify selection independently of decoding.
+    let assets = format!("stele-r11-srcset-{}", std::process::id());
+    let dir = std::env::temp_dir().join(&assets);
+    fs::create_dir(&dir).unwrap();
+    let red = [255, 0, 0, 255];
+    let green = [0, 255, 0, 255];
+    let blue = [0, 0, 255, 255];
+    for (name, color) in [("red", red), ("green", green), ("blue", blue)] {
+        let file = fs::File::create(dir.join(format!("{name}.png"))).unwrap();
+        let mut encoder = png::Encoder::new(file, 16, 9);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.write_header().unwrap().write_image_data(&color.repeat(16 * 9)).unwrap();
+    }
+
+    let html = format!(r#"<!doctype html><style>
+        body{{margin:0}}
+        img{{display:block;width:200px;height:100px}}
+        </style>
+        <img width="2560" height="1440" sizes="100vw" src="{assets}/red.png"
+             srcset="{assets}/red.png 520w, {assets}/green.png 768w, {assets}/blue.png 1536w">
+        <img width="1024" height="576" sizes="100vw" src="{assets}/red.png"
+             srcset="{assets}/red.png 520w, {assets}/green.png 768w, {assets}/blue.png 960w">"#);
+    let pixel = headless_pixels("srcset-width", &html);
+    fs::remove_dir_all(dir).unwrap();
+
+    assert_eq!(pixel(100, 150), blue, "960×540 fits, keep the next width above 800w");
+    assert_eq!(pixel(100, 50), green, "1536×864 exceeds 1,048,576 pixels, prefer 768w");
+}
+
+/// R11-AC-3: the area's implicit p-end at line 3 precedes the explicit one at line 4.
+#[test]
+fn comparison_grid_named_area_end_collision() {
+    let pixel = headless_pixels("grid-area", r#"<!doctype html><style>
+        body{margin:0}
+        main{display:grid;width:120px;background:#ffffff;
+             grid-template-columns:40px 40px 40px [p-end];
+             grid-template-rows:40px;grid-template-areas:"p p ."}
+        div{grid-column:p / p;grid-row:1;background:#cc3300}
+        </style><main><div></div></main>"#);
+    let ink = [0xcc, 0x33, 0, 255];
+    assert_eq!([20, 60, 100].map(|x| pixel(x, 20)), [ink, ink, [255; 4]], "area spans two tracks");
+}
+
+/// R11-AC-3: percentage ellipses use the offset border box, including padding.
+#[test]
+fn comparison_ellipse_offset_padded_box() {
+    let pixel = headless_pixels("ellipse-offset", r#"<!doctype html><style>
+        body{margin:0;background:#228844}
+        main{margin-left:100px;width:100px;height:60px;padding:20px;background:#123456;
+             clip-path:ellipse(50% 50% at 50% 50%)}
+        </style><main></main>"#);
+    let ink = [0x12, 0x34, 0x56, 255];
+    assert_eq!(pixel(105, 5), [0x22, 0x88, 0x44, 255], "clipped corner");
+    assert_eq!(pixel(230, 50), ink, "right padding");
+    assert_eq!(pixel(170, 90), ink, "bottom padding");
+}
