@@ -300,7 +300,7 @@ nodes:
     deps: [F01, F02, F03, F04, H02, D01, D02, G04]
     track: done
     status: imported
-    owns: ["tests/fetch_*.rs", "tests/form_submit.rs", "tests/support/"]
+    owns: ["tests/fetch_file.rs", "tests/fetch_http1.rs", "tests/fetch_https.rs", "tests/fetch_url.rs", "tests/form_submit.rs", "tests/support/"]
     summary: "The fetch and form-submission integration tests (URL parsing and resolution, file://, the HTTP/1.1 client, delegated TLS, serialize_submit) and tests/support/, the in-process HTTP fixture server and openssl s_server TLS responder they talk to."
   - id: G02
     name: image-tests
@@ -424,11 +424,11 @@ nodes:
     name: lodestone-view
     deps: [B01, B02, B03, H01, H03, H04, H05, L05, R02, R07, R08]
     track: render
-    owns: ["src/lodestone_host.rs", "src/lodestone_window.rs", "src/lodestone_png.rs", "src/lodestone_tty.rs", "engine/", "tests/lodestone.rs"]
+    owns: ["src/lodestone_host.rs", "src/lodestone_window.rs", "src/lodestone_png.rs", "src/lodestone_tty.rs", "engine/", "tests/lodestone.rs", "tools/486-lab/"]
     summary: "One Lodestone engine serves X11, headless, fbdev and terminal modes. The gzipped i486 distribution fits a floppy."
   - id: F06
     name: https-reuse
-    deps: [F04, G01]
+    deps: [F04, G01, R11]
     track: fetch
     owns: ["tests/fetch_https_reuse.rs"]
     summary: "Reuse one verified s_client for sequential same-origin HTTPS GETs with unambiguous response boundaries."
