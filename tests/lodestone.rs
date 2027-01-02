@@ -732,13 +732,20 @@ fn form_palette_tab_skips_hidden_button() {
         footer button{visibility:visible}
         </style><header><button>Scene</button></header><footer><button>Show</button></footer>",
         |mut view| {
-            // Show starts at (0, 60). Sample the top focus ring at its midpoint.
-            assert_eq!(view.draw().unwrap().get(80, 62), Some(0x1d2430));
+            view.draw().unwrap();
+            let r = view.control_rects()
+                .find(|r| r.width > 0 && r.height > 0)
+                .expect("Show must have a visible button rect");
+            assert!(r.y >= 60, "first visible button must be below the hidden header: {r:?}");
+            let x = r.x as u32 + r.width / 2;
+            let y = r.y as u32 + 2;
+            assert_eq!(view.canvas().get(x, y), Some(0x1d2430));
             view.handle(&Event::Key {
                 window: WindowId::from_xid(1), key: Key::Tab, keysym: 0, keycode: 0,
                 pressed: true, repeat: false, modifiers: Default::default(),
             }).unwrap();
-            assert_ne!(view.draw().unwrap().get(80, 62).unwrap(), 0x1d2430, "Show lacks focus");
+            assert!(view.control_focused());
+            assert_ne!(view.draw().unwrap().get(x, y).unwrap(), 0x1d2430, "Show lacks focus");
         },
     );
 }
