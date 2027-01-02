@@ -128,6 +128,14 @@ pub(crate) fn connect(host: &str, port: u16) -> Result<OpensslStream, FetchError
 }
 
 impl OpensslStream {
+    /// No request is outstanding. Unsolicited plaintext, hangup, or any
+    /// poll error makes this pipe unsafe for the next exchange.
+    pub(super) fn idle_clean(&self) -> bool {
+        let mut fds = [PollFd::new(&self.stdout, PollFlags::IN)];
+        let zero = Timespec { tv_sec: 0, tv_nsec: 0 };
+        matches!(poll(&mut fds, Some(&zero)), Ok(0))
+    }
+
     /// A timeout is not evidence of a stale pipe. Only EOF before the
     /// first response byte or a broken request pipe permits a fresh GET.
     pub(super) fn stale(&self) -> bool {

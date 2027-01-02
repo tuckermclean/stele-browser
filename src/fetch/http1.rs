@@ -183,7 +183,9 @@ fn send_one(
         // Only simple, idempotent GETs can share a verified child. Never
         // replay a POST, or let an origin change inherit an old TLS identity.
         let keep = method == Method::Get && extra_headers.is_empty();
-        let mut old = idle.take().filter(|(h, p, _)| keep && *p == port && *h == host);
+        let mut old = idle.take().filter(|(h, p, stream)| {
+            keep && *p == port && *h == host && stream.idle_clean()
+        });
         loop {
             let reused = old.is_some();
             let mut stream = match old.take() {
@@ -317,57 +319,77 @@ pub(crate) fn read_response<R: Read>(stream: &mut R) -> Result<RawResponse, Fetc
     let mut buf: Vec<u8> = Vec::new();
     let mut tmp = [0u8; 4096];
 
-    let header_end = loop {
-        if let Some(idx) = find(&buf, b"\r\n\r\n") {
-            if idx + 4 > MAX_RESPONSE_BYTES {
-                return Err(bad_framing());
-            }
-            break idx + 4;
-        }
-        if buf.len() > MAX_RESPONSE_BYTES {
-            return Err(FetchError::Protocol("response headers too large".to_string()));
-        }
-        let n = stream
-            .read(&mut tmp)
-            .map_err(|e| FetchError::Io(format!("read headers: {}", e)))?;
-        if n == 0 {
-            return Err(FetchError::Protocol(
-                "connection closed before headers completed".to_string(),
-            ));
-        }
-        buf.extend_from_slice(&tmp[..n]);
-    };
-
-    let (status, headers, regular) = parse_status_and_headers(&buf[..header_end])?;
-
-    // One unambiguous boundary is required to keep the pipe. Never
-    // interpret surplus bytes or a second length as the next response.
-    let mut reusable = regular && buf.starts_with(b"HTTP/1.1 ") && status >= 200;
-    let mut content_length = None;
-    let mut chunked = false;
-    for (name, value) in &headers {
-        if name.eq_ignore_ascii_case("connection") {
-            for token in value.split(',').map(str::trim) {
-                if !field_name(token) || token.eq_ignore_ascii_case("close")
-                    || token.eq_ignore_ascii_case("upgrade")
-                {
-                    reusable = false;
+    const MAX_INTERIM: usize = 16;
+    let mut interim = 0;
+    let mut start = 0;
+    let mut reusable = true;
+    let (status, headers, header_end, content_length, chunked) = loop {
+        let mut scan = start;
+        let header_end = loop {
+            if let Some(idx) = find(&buf[scan..], b"\r\n\r\n") {
+                if scan + idx + 4 > MAX_RESPONSE_BYTES {
+                    return Err(bad_framing());
                 }
+                break scan + idx + 4;
             }
-        } else if name.eq_ignore_ascii_case("upgrade") {
-            reusable = false;
-        } else if name.eq_ignore_ascii_case("content-length") {
-            if content_length.is_some() || chunked || !value.bytes().all(|b| b.is_ascii_digit()) {
-                return Err(bad_framing());
+            if buf.len() > MAX_RESPONSE_BYTES {
+                return Err(FetchError::Protocol("response headers too large".to_string()));
             }
-            content_length = Some(value.parse::<usize>().map_err(|_| bad_framing())?);
-        } else if name.eq_ignore_ascii_case("transfer-encoding") {
-            if content_length.is_some() || chunked || !value.eq_ignore_ascii_case("chunked") {
-                return Err(bad_framing());
+            let n = stream
+                .read(&mut tmp)
+                .map_err(|e| FetchError::Io(format!("read headers: {}", e)))?;
+            if n == 0 {
+                return Err(FetchError::Protocol(
+                    "connection closed before headers completed".to_string(),
+                ));
             }
-            chunked = true;
+            // Only the last three old bytes can start a split delimiter.
+            scan = start.max(buf.len().saturating_sub(3));
+            buf.extend_from_slice(&tmp[..n]);
+        };
+
+        let (status, headers, regular) = parse_status_and_headers(&buf[start..header_end])?;
+
+        // One unambiguous boundary is required to keep the pipe. Never
+        // interpret surplus bytes or a second length as the next response.
+        reusable &= regular && buf[start..].starts_with(b"HTTP/1.1 ");
+        let mut content_length = None;
+        let mut chunked = false;
+        for (name, value) in &headers {
+            if name.eq_ignore_ascii_case("connection") {
+                for token in value.split(',').map(str::trim) {
+                    if !field_name(token) || token.eq_ignore_ascii_case("close")
+                        || token.eq_ignore_ascii_case("upgrade")
+                    {
+                        reusable = false;
+                    }
+                }
+            } else if name.eq_ignore_ascii_case("upgrade") {
+                reusable = false;
+            } else if name.eq_ignore_ascii_case("content-length") {
+                if content_length.is_some() || chunked || !value.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(bad_framing());
+                }
+                content_length = Some(value.parse::<usize>().map_err(|_| bad_framing())?);
+            } else if name.eq_ignore_ascii_case("transfer-encoding") {
+                if content_length.is_some() || chunked || !value.eq_ignore_ascii_case("chunked") {
+                    return Err(bad_framing());
+                }
+                chunked = true;
+            }
         }
-    }
+
+        // 101 switches protocols. Other 1xx heads have no body, and the
+        // same read may already contain the final headers and body.
+        if !(100..200).contains(&status) || status == 101 {
+            break (status, headers, header_end, content_length, chunked);
+        }
+        if interim == MAX_INTERIM || content_length.is_some() || chunked {
+            return Err(bad_framing());
+        }
+        interim += 1;
+        start = header_end;
+    };
     let body = if status < 200 || matches!(status, 204 | 304) {
         reusable = false;
         Vec::new()
@@ -503,8 +525,13 @@ fn read_chunked_body<R: Read>(stream: &mut R, buf: &mut Vec<u8>, start: usize) -
     loop {
         let line_end = read_line_end(stream, buf, &mut tmp, pos)?;
         let size_line = String::from_utf8_lossy(&buf[pos..line_end]);
-        let size_str = size_line.split(';').next().unwrap_or("");
-        if has_control(&size_line) || !size_str.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let size_str = match size_line.split_once(';') {
+            Some((digits, _)) => digits.trim_end_matches([' ', '\t']),
+            None => size_line.as_ref(),
+        };
+        if size_line.bytes().any(|b| b.is_ascii_control() && b != b'\t')
+            || !size_str.bytes().all(|b| b.is_ascii_hexdigit())
+        {
             return Err(bad_framing());
         }
         let size = usize::from_str_radix(size_str, 16).map_err(|_| bad_framing())?;
