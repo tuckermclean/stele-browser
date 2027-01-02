@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| fetch | F04, G01, R11 | none | M |
+| fetch | F04, G01, H02, R11 | none | M |
 
 **Owns:** `tests/fetch_https_reuse.rs`
 
