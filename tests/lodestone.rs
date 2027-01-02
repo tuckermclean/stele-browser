@@ -749,3 +749,55 @@ fn form_palette_tab_skips_hidden_button() {
         },
     );
 }
+
+/// R11-AC-4: clicking a visible label cannot focus its hidden field.
+#[test]
+fn form_palette_label_click_skips_hidden_field() {
+    use protolith::x11::{Event, MouseButton, WindowId};
+    form_palette_view(
+        "<!doctype html><label for=q style='color:#123456'>Search</label>\
+         <input id=q style='visibility:hidden'>",
+        |mut view| {
+            let ink = view.draw().unwrap().pixels().iter()
+                .position(|&p| p == 0x123456).expect("visible Search label");
+            let (x, y) = ((ink % 240) as i32, (ink / 240) as i32);
+            for pressed in [true, false] {
+                view.handle(&Event::Button {
+                    window: WindowId::from_xid(1), button: MouseButton::Left, pressed,
+                    x, y, root_x: x, root_y: y, modifiers: Default::default(), time: 0,
+                }).unwrap();
+            }
+            assert!(!view.control_focused(), "label focused the hidden field");
+        },
+    );
+}
+
+/// R11-AC-3: transparent caption ink leaves the button interior untouched.
+#[test]
+fn form_palette_transparent_foreground_hides_caption() {
+    form_palette_view(
+        "<!doctype html><button style='display:block;width:160px;height:36px;\
+         border:0;background:#1d2430;color:transparent'>Hide</button>",
+        |mut view| {
+            view.draw().unwrap();
+            let r = view.control_rects().next().expect("button");
+            let (x, y) = (r.x as u32, r.y as u32);
+            assert!((4..r.height - 4).all(|dy| (4..r.width - 4).all(|dx|
+                view.canvas().get(x + dx, y + dy) == Some(0x1d2430)
+            )), "transparent caption painted over the button face");
+        },
+    );
+}
+
+/// R11-AC-3/4: reverting the only author color restores the native button face.
+#[test]
+fn form_palette_reverted_color_keeps_native_face() {
+    form_palette_view(
+        "<!doctype html><style>button{color:red;color:revert}</style><button>Save</button>",
+        |mut view| {
+            let canvas = view.draw().unwrap();
+            let face = canvas.pixels().iter().filter(|&&p| p == 0xc0c0c0).count();
+            assert!(face > 300, "reverted button face has only {face} native pixels");
+        },
+    );
+}
