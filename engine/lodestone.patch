@@ -84,7 +84,27 @@
          gfx_translate(g,-d->scroll_x,-scroll);
          if(d->profile){setup+=now_us()-t;t=now_us();}
          d->recording_band = 1u << (top / BAND_H);
-@@ -2186,6 +2213,38 @@
+@@ -2169,9 +2196,18 @@
+     return NULL;
+ }
+
++/* A descendant can override inherited visibility. Check its computed style. */
++static int stele_control_hidden(const m13_doc *d, const ns_node *n)
++{
++    const ns_style *st = d->styles ? g_hash_table_lookup(d->styles, n) : NULL;
++    const char *vis = st ? ns_style_keyword(st, NS_CSS_VISIBILITY) : NULL;
++    return vis && (!strcmp(vis, "hidden") || !strcmp(vis, "collapse"));
++}
++
+ const ns_node *m32_control(m13_doc *d, int scroll, int x, int y)
+ {
+-    return d ? m32_hit_control(d, scroll, x, y) : NULL;
++    const ns_node *n = d ? m32_hit_control(d, scroll, x, y) : NULL;
++    return n && !stele_control_hidden(d, n) ? n : NULL;
+ }
+
+ int m32_control_kind(const ns_node *node)
+@@ -2186,6 +2222,40 @@
      return 0;
  }
 
@@ -117,28 +137,15 @@
 +    }
 +    const ns_css_value *v = ns_style_get(s, NS_CSS_COLOR);
 +    if (!v || v->kind != NS_CSS_V_COLOR) return 0;
++    /* Keep widget ownership (nonnegative) but omit transparent glyphs. */
++    if (!v->u.color.a) return 0x1000000;
 +    return (v->u.color.r << 16) | (v->u.color.g << 8) | v->u.color.b;
 +}
 +
  const char *m32_value(const ns_node *node)
  {
      return node ? ns_node_editable_value(node) : NULL;
-@@ -2199,6 +2258,14 @@
-     if (node && value) ns_node_set_editable_value(node, value);
-     m30_relayout_images(d);
-     d->reset_view = TRUE;
-+}
-+
-+/* A descendant can override inherited visibility. Check its computed style. */
-+static int stele_control_hidden(const m13_doc *d, const ns_node *n)
-+{
-+    const ns_style *st = d->styles ? g_hash_table_lookup(d->styles, n) : NULL;
-+    const char *vis = st ? ns_style_keyword(st, NS_CSS_VISIBILITY) : NULL;
-+    return vis && (!strcmp(vis, "hidden") || !strcmp(vis, "collapse"));
- }
-
- const ns_node *m32_tab(m13_doc *d, const ns_node *node, int reverse)
-@@ -2212,8 +2279,9 @@
+@@ -2212,8 +2282,9 @@
              after = TRUE;
              continue;
          }
@@ -150,7 +157,7 @@
              continue;
          if (!first) first = n;
          if (!reverse && after) return n;
-@@ -2324,6 +2392,7 @@
+@@ -2324,6 +2395,7 @@
  /* Presentation stays in Rust. Return scalar geometry, never a layout pointer. */
  int lode_control_rect(m13_doc *d,const ns_node *n,int scroll,int *out) {
      if(!d || d!=active || !n || !out) return 0;
@@ -158,7 +165,7 @@
      for(unsigned i=0;i<d->widget_count;i++) {
          const struct widget_area *a=&d->widgets[i];
          if(a->owner!=n)continue;
-@@ -2354,10 +2423,26 @@
+@@ -2354,10 +2426,26 @@
      return ns_element_get_attr(n,key);
  }
 
@@ -188,7 +195,7 @@
  }
 
  int lode_checked(const ns_node *n) {return ns_input_is_checked(n);}
-@@ -2415,3 +2500,5 @@
+@@ -2415,3 +2503,5 @@
      ns_element_set_attr(node,"data-nd-checked","1");
      m32_edit(d,NULL,NULL,0);
  }
@@ -276,7 +283,7 @@
          let a = if url.scheme() == "data" {
 --- a/src/ui.rs
 +++ b/src/ui.rs
-@@ -90,8 +90,34 @@
+@@ -90,8 +90,38 @@
      Field(TextField, bool),
      Submit(Button, String),
      Check(Toggle),
@@ -285,12 +292,16 @@
 +    Choices(List, Vec<Ptr>, bool),
 +}
 +
++const TRANSPARENT_INK: i32 = 0x1000000;
++
 +fn caption(
 +    c: &mut Canvas, r: Rect, label: &str, x: i32, push: i32,
-+    ink: u32, focused: bool,
++    ink: i32, focused: bool,
 +) {
 +    let y = (r.height as i32 - FONT.line_height() as i32) / 2;
-+    FONT.draw(c, label, r.x + x + push, r.y + y + push, ink);
++    if ink != TRANSPARENT_INK {
++        FONT.draw(c, label, r.x + x + push, r.y + y + push, ink as u32);
++    }
 +    if focused { ring(c, r, 2); }
 +}
 +
@@ -313,7 +324,7 @@
  struct Control {
      node: Ptr,
      widget: Native,
-@@ -121,7 +147,10 @@
+@@ -121,7 +151,10 @@
                  }
                  let mut items: (List, Vec<Ptr>) = (List::new(zero, 18), Vec::new());
                  ffi::lode_options(node, receive, (&mut items as *mut (List, Vec<Ptr>)).cast());
@@ -325,7 +336,7 @@
              }
              _ => return None,
          };
-@@ -132,7 +161,7 @@
+@@ -132,7 +165,7 @@
              Native::Field(w, _) => w.rect(),
              Native::Submit(w, _) => w.rect(),
              Native::Check(w) => w.rect(),
@@ -334,7 +345,7 @@
          }
      }
      fn place(&mut self, rect: Rect) {
-@@ -140,7 +169,17 @@
+@@ -140,7 +173,17 @@
              Native::Field(w, _) => w.set_rect(rect),
              Native::Submit(w, _) => w.set_rect(rect),
              Native::Check(w) => w.set_rect(rect),
@@ -353,7 +364,7 @@
                  w.set_rect(rect);
                  if let Some(i) = w.selected() {
                      w.set_top(i)
-@@ -153,7 +192,7 @@
+@@ -153,7 +196,7 @@
              Native::Field(w, _) => w.set_focused(on),
              Native::Submit(w, _) => w.set_focused(on),
              Native::Check(w) => w.set_focused(on),
@@ -362,7 +373,7 @@
          }
      }
      fn draw(&mut self, c: &mut Canvas, style: &Style) {
-@@ -162,15 +201,36 @@
+@@ -162,15 +205,39 @@
              return;
          }
          c.set_clip(rect.intersect(&c.bounds()));
@@ -373,6 +384,9 @@
 -                if *masked { &Mask } else { &FONT },
 -                &FieldStyle::default(),
 -            ),
++            Native::Field(w, _) if ink == TRANSPARENT_INK => {
++                if w.is_focused() { ring(c, rect, 2); }
++            }
 +            Native::Field(w, masked) => {
 +                let mut field = FieldStyle::default();
 +                if ink >= 0 {
@@ -392,11 +406,11 @@
 +            Native::Submit(w, label) if ink >= 0 && w.is_enabled() => {
 +                let push = w.is_down() as i32;
 +                let x = (rect.width as i32 - FONT.width(label) as i32) / 2;
-+                caption(c, rect, label, x, push, ink as u32, w.is_focused());
++                caption(c, rect, label, x, push, ink, w.is_focused());
 +            }
 +            Native::Choices(w, _, true) if ink >= 0 && w.is_enabled() => {
 +                let label = w.items.get(w.top()).map_or("", String::as_str);
-+                caption(c, rect, label, 2, 0, ink as u32, w.is_focused());
++                caption(c, rect, label, 2, 0, ink, w.is_focused());
 +            }
              Native::Submit(w, label) => w.draw(c, &FONT, label, style),
              Native::Check(w) => w.draw(c, &FONT, "", style),
@@ -405,7 +419,7 @@
          }
          c.reset_clip();
      }
-@@ -186,7 +246,7 @@
+@@ -186,7 +253,7 @@
                  response
              }
              Native::Submit(w, _) => w.handle(event),
@@ -414,7 +428,7 @@
                  let old = w.selected();
                  let result = w.handle(event);
                  if old != w.selected() {
-@@ -288,6 +348,20 @@
+@@ -288,6 +355,20 @@
  }
  impl<'a> View<'a> {
      pub fn new(document: Document<'a>) -> Result<Self> {
@@ -435,7 +449,7 @@
          let vp = document.viewport();
          let mut controls = Vec::new();
          let mut node = ptr::null_mut();
-@@ -300,19 +374,20 @@
+@@ -300,19 +381,20 @@
                  controls.push(c)
              }
          }
@@ -461,7 +475,7 @@
      }
      pub fn document(&self) -> &Document<'a> {
          &self.document
-@@ -327,19 +402,30 @@
+@@ -327,19 +409,30 @@
              zoom: self.document.viewport().zoom,
          };
          vp.validate()?;
@@ -498,7 +512,7 @@
          for _ in 0..3 {
              self.document.resize(size)?;
              let (x, y) = self.document.scroll_limit();
-@@ -393,6 +479,11 @@
+@@ -393,6 +486,11 @@
      }
      /// Composite the last completed paint, including controls, for staged publication.
      pub fn compose(&mut self) -> &Canvas {
@@ -510,7 +524,7 @@
          self.place();
          let mut damage = std::mem::take(&mut self.previous);
          self.document.damage(|rect| {
-@@ -415,7 +506,19 @@
+@@ -415,7 +513,19 @@
          for rect in &damage {
              let rect = source.bounds().intersect(rect);
              if rect.width != 0 && rect.height != 0 {
@@ -531,7 +545,7 @@
              }
          }
          self.updates = damage;
-@@ -448,8 +551,17 @@
+@@ -448,8 +558,17 @@
              .filter(|r| r.width > 0 && r.height > 0)
      }
      pub fn canvas(&self) -> &Canvas {
@@ -1028,21 +1042,85 @@
  }
 
  /* Approximates line-height: normal as 1.4375 times the font size. */
-@@ -31319,6 +31337,13 @@
-             (*m09_style_write_slot(out, m->prop)) = ns_css_value_dup(fallback);
-             continue;
-         }
-+        /* UA controls already have box paint. Keep author ownership even
-+         * for transparent backgrounds and colors equal to UA defaults. */
-+        if (m->origin == NS_CSS_ORIGIN_AUTHOR &&
-+            (m->prop == NS_CSS_COLOR || m->prop == NS_CSS_BACKGROUND_COLOR ||
-+             m->prop == NS_CSS_BACKGROUND_IMAGE ||
-+             (m->prop >= NS_CSS_BORDER_RADIUS && m->prop <= NS_CSS_BORDER_BOTTOM_LEFT_RADIUS)))
-+            out->author_palette = TRUE;
-         ns_css_value_free(ns_style_get(out, m->prop));
-         (*m09_style_write_slot(out, m->prop)) = ns_css_value_dup(m->value);
+@@ -31161,9 +31179,9 @@
+            strcmp(v->u.keyword, "revert-rule") == 0;
+ }
+
+-/* Finds the value a revert, revert-layer or revert-rule rolls back to in sorted matches. */
+-static const ns_css_value *
+-cascade_rollback_value(GArray *matches, gint before,
++/* Finds the match a revert, revert-layer or revert-rule rolls back to in sorted matches. */
++static const match_entry *
++cascade_rollback_match(GArray *matches, gint before,
+                        const match_entry *rollback)
+ {
+     gboolean layer_only = value_is_revert_layer(rollback->value);
+@@ -31191,8 +31209,8 @@
+         if (value_is_revert(prev->value) ||
+             value_is_revert_layer(prev->value) ||
+             value_is_revert_rule(prev->value))
+-            return cascade_rollback_value(matches, j - 1, prev);
+-        return prev->value;
++            return cascade_rollback_match(matches, j - 1, prev);
++        return prev;
      }
-@@ -34828,6 +34853,7 @@
+     return NULL;
+ }
+@@ -31216,14 +31234,13 @@
+ {
+     const ns_css_value *value = NULL;
+     for (guint i = 0; i < matches->len; i++) {
+-        match_entry *entry = &g_array_index(matches, match_entry, i);
++        const match_entry *entry = &g_array_index(matches, match_entry, i);
+         if (entry->prop != prop) continue;
+         if (value_is_revert(entry->value) ||
+             value_is_revert_layer(entry->value) ||
+             value_is_revert_rule(entry->value))
+-            value = cascade_rollback_value(matches, (gint)i - 1, entry);
+-        else
+-            value = entry->value;
++            entry = cascade_rollback_match(matches, (gint)i - 1, entry);
++        value = entry ? entry->value : NULL;
+     }
+     if (!value || value_is_inherit(value) || value_is_unset(value)) {
+         const ns_css_value *parent = parent_style
+@@ -31309,19 +31326,25 @@
+         match_entry *entry = &g_array_index(matches, match_entry, i);
+         entry->prop = logical_to_physical(entry->prop, writing_mode_id, rtl);
+     }
++    /* Track each winning property separately so reverting one keeps the others. */
++    unsigned palette = 0;
+     for (guint i = 0; i < matches->len; i++) {
+-        match_entry *m = &g_array_index(matches, match_entry, i);
++        const match_entry *m = &g_array_index(matches, match_entry, i);
++        ns_css_prop prop = m->prop;
+         if (value_is_revert(m->value) || value_is_revert_layer(m->value) ||
+-            value_is_revert_rule(m->value)) {
+-            const ns_css_value *fallback =
+-                cascade_rollback_value(matches, (gint)i - 1, m);
+-            ns_css_value_free(ns_style_get(out, m->prop));
+-            (*m09_style_write_slot(out, m->prop)) = ns_css_value_dup(fallback);
+-            continue;
+-        }
+-        ns_css_value_free(ns_style_get(out, m->prop));
+-        (*m09_style_write_slot(out, m->prop)) = ns_css_value_dup(m->value);
++            value_is_revert_rule(m->value))
++            m = cascade_rollback_match(matches, (gint)i - 1, m);
++        unsigned bit = prop == NS_CSS_COLOR ? 1u :
++                       prop == NS_CSS_BACKGROUND_COLOR ? 2u :
++                       prop == NS_CSS_BACKGROUND_IMAGE ? 4u : 0;
++        if (prop >= NS_CSS_BORDER_RADIUS && prop <= NS_CSS_BORDER_BOTTOM_LEFT_RADIUS)
++            bit = 8u << (prop - NS_CSS_BORDER_RADIUS);
++        if (m && m->origin == NS_CSS_ORIGIN_AUTHOR) palette |= bit;
++        else palette &= ~bit;
++        ns_css_value_free(ns_style_get(out, prop));
++        (*m09_style_write_slot(out, prop)) = ns_css_value_dup(m ? m->value : NULL);
+     }
++    out->author_palette = palette != 0;
+     if (reading_scale != 1) {
+         for (int prop = 0; prop < NS_CSS_PROP_COUNT; prop++)
+             reading_scale_declaration(out, prop);
+@@ -34828,6 +34851,7 @@
      c->share_id = s->share_id;
      c->display  = s->display;
      c->specified_inline = s->specified_inline;
@@ -1050,7 +1128,7 @@
      c->currentcolor_bits = s->currentcolor_bits;
      c->vector = m03_values_share(s->vector);
      c->before       = ns_style_clone_shared(s->before);
-@@ -35294,6 +35320,7 @@
+@@ -35294,6 +35318,7 @@
      if (a == b) return TRUE;
      if (!a || !b || memcmp(&a->display, &b->display, sizeof a->display) != 0 ||
          a->specified_inline != b->specified_inline ||
@@ -1058,7 +1136,7 @@
          a->currentcolor_bits != b->currentcolor_bits)
          return FALSE;
      for (int i = 0; i < NS_CSS_PROP_COUNT; i++) {
-@@ -37206,12 +37233,14 @@
+@@ -37206,12 +37231,14 @@
      ns_css_stylesheet_cache_drop();
      if(g_style_text_memo)g_hash_table_remove_all(g_style_text_memo);
      /* Keep only the standard built-in rules across browser navigations. */
