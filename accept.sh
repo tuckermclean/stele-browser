@@ -30,7 +30,7 @@
 #   ci/vendor.sh                      # vendor/ + vendor/cargo-config.toml
 #   STELE_BOOTSTRAP_AUDIT_TOOLS=1 ci/ensure-audit-tools.sh
 #   export RUSTFLAGS="-L /tmp/unwindshim -Zunstable-options -Cpanic=immediate-abort -Cforce-unwind-tables=no"
-#   export CFLAGS_i486_monolith_linux_musl="-fno-unwind-tables -fno-asynchronous-unwind-tables"
+#   export CFLAGS_i486_monolith_linux_musl="-fno-unwind-tables -fno-asynchronous-unwind-tables -Os -fomit-frame-pointer -fno-pic"
 #   RUSTC="$PWD/ci/rustc-unstable-options.sh" cargo auditable build --release \
 #     --offline --locked --config vendor/cargo-config.toml \
 #     --target targets/i486-monolith-linux-musl.json \
@@ -38,8 +38,10 @@
 #     -Zjson-target-spec   # this nightly gates .json target specs behind it
 # ci/rustc-unstable-options.sh adds -Zunstable-options to cargo-auditable's own
 # `rustc --print=cfg --target=<json>` query (set STELE_REAL_RUSTC to pick the
-# real rustc). `./accept.sh --attest-only` then runs the three A6 attestation
-# checks against that build.
+# real rustc). The wrapper also selects scalar simd-adler32 on i486 so the
+# PNG compressor never executes CPUID on a DX2. Rebuild that dependency from
+# a clean target directory after changing the wrapper. The three A6 attestation
+# checks run with `./accept.sh --attest-only` against that build.
 # -Cpanic=immediate-abort (packet size-squeeze-floppy) drops std's formatted-
 # panic-message machinery from the release binary — panic=abort never
 # unwinds to read that message anyway, so this is pure fat-trim, not a
@@ -178,6 +180,11 @@ elif [ ! -f "$BIN" ]; then
 else
   if command -v file >/dev/null 2>&1; then note "file: $(file -b "$BIN")"; fi
   if line="$(ci/a1-elf-check.sh "$BIN")"; then
+    pass "$line"
+  else
+    bad "$line"
+  fi
+  if line="$(ci/check-dx2.sh "$BIN")"; then
     pass "$line"
   else
     bad "$line"

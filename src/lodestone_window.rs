@@ -35,7 +35,7 @@ type Page = View<'static>;
 
 enum Command {
     Open(Request, Size, Position, lodestone::PageFonts, usize),
-    Resize(Size),
+    Resize(Size, usize),
     Input(Event),
 }
 
@@ -50,10 +50,12 @@ enum Visit {
 }
 
 enum Update {
-    Frame(Canvas, Position, bool, Url),
+    Frame(Canvas, Position, bool, Url, usize),
     Quit,
     Navigate(Request),
-    Status(String, bool),
+    // Tag resize and paint failures like frames. Navigation errors must
+    // still resolve the pending visit even if a resize followed Open.
+    Status(String, bool, Option<usize>),
 }
 
 struct Worker {
@@ -70,6 +72,7 @@ impl Worker {
         let mut images = false;
         let mut id = 0;
         let mut page_id = 0;
+        let mut resize_seq = 0;
         let mut effective = Url::new("");
         loop {
             let command = if images {
@@ -91,8 +94,10 @@ impl Worker {
                 images = false;
                 continue;
             }
+            let mut failure_seq = None;
             let result = match command {
                 Some((_, Command::Open(req, (w, h), (x, y), fonts, displayed))) => {
+                    resize_seq = 0;
                     images = false;
                     // A superseded, never-displayed document cannot safely
                     // handle events for the canvas still visible in chrome.
@@ -120,8 +125,10 @@ impl Worker {
                         Ok(None)
                     })
                 }
-                Some((_, Command::Resize((w, h)))) => {
+                Some((_, Command::Resize((w, h), seq))) => {
                     let Some(view) = &mut page else { continue };
+                    resize_seq = seq;
+                    failure_seq = Some(seq);
                     images = true;
                     view.resize(w, h).map(|_| None).map_err(|e| e.to_string())
                 }
@@ -172,7 +179,10 @@ impl Worker {
             let update = match result {
                 Err(e) => {
                     images = false;
-                    Update::Status(e, page.is_some())
+                    // A failed resize leaves no input-safe frame. End reflow
+                    // like a failed paint, without replaying the resize.
+                    let live = failure_seq.is_none() && page.is_some();
+                    Update::Status(e, live, failure_seq)
                 }
                 Ok(Some(req)) => Update::Navigate(req),
                 Ok(None) => {
@@ -187,11 +197,17 @@ impl Worker {
                         Ok(Paint::Interrupted) => continue,
                         Ok(Paint::Complete) => {
                             let offset = view.document().offset();
-                            Update::Frame(view.compose().clone(), offset, images, effective.clone())
+                            Update::Frame(
+                                view.compose().clone(),
+                                offset,
+                                images,
+                                effective.clone(),
+                                resize_seq,
+                            )
                         }
                         Err(e) => {
                             images = false;
-                            Update::Status(e.to_string(), false)
+                            Update::Status(e.to_string(), false, Some(resize_seq))
                         }
                     }
                 }
@@ -247,6 +263,8 @@ struct Shell {
     status: String,
     loading: bool,
     frame: Option<Canvas>,
+    reflowing: bool,
+    resize_seq: usize,
     displayed: usize,
     latest: Arc<AtomicUsize>,
     tx: Sender<(usize, Command)>,
@@ -254,8 +272,10 @@ struct Shell {
 
 impl Shell {
     fn send(&self, command: Command) -> Result<(), String> {
-        // A click on a blank/loading viewport must not be replayed on new content.
-        if matches!(command, Command::Input(_)) && (self.frame.is_none() || self.pending.is_some()) {
+        // A retained preview is no longer a valid target for page input.
+        if matches!(command, Command::Input(_))
+            && (self.frame.is_none() || self.pending.is_some() || self.reflowing)
+        {
             return Ok(());
         }
         self.tx
@@ -277,6 +297,7 @@ impl Shell {
         self.started = Instant::now();
         self.first_us = None;
         self.latest.fetch_add(1, Ordering::AcqRel);
+        self.resize_seq = 0;
         let fonts = page_fonts(&mut self.conn, self.stats);
         self.send(Command::Open(request, self.size(), offset, fonts, self.displayed))
     }
@@ -360,7 +381,63 @@ impl Shell {
         self.open(Request::get(target.current().clone()), visit)
     }
 
-    fn present(&mut self, window: WindowId) -> Result<(), Box<dyn std::error::Error>> {
+    fn resize(&mut self, width: u32, height: u32) -> Result<(), Box<dyn std::error::Error>> {
+        if let Some(frame) = self.frame.take() {
+            let old = chrome::layout(self.width, self.height).viewport;
+            let new = chrome::layout(width, height).viewport;
+            let rows = old.h.min(new.h) as usize;
+            let (src, dst) = (old.w as usize, new.w as usize);
+            let cols = src.min(dst);
+            let mut pixels = frame.into_pixels();
+            let len = dst * height as usize;
+            // Grow without doubling the allocation. Keep the old tail until
+            // all source rows have been read, even when shrinking in height.
+            if len > pixels.len() {
+                pixels.reserve_exact(len - pixels.len());
+                pixels.resize(len, 0xffffff);
+            }
+            // Both viewports start below the same toolbar when rows overlap.
+            // Widen bottom-up and narrow top-down to avoid clobbering unread rows.
+            for i in 0..rows {
+                let row = if dst > src { rows - 1 - i } else { i };
+                let from = (old.y as usize + row) * src;
+                let to = (new.y as usize + row) * dst;
+                pixels.copy_within(from..from + cols, to);
+                pixels[to + cols..to + dst].fill(0xffffff);
+            }
+            // The old status bar may now be inside the page.
+            pixels[(new.y as usize + rows) * dst..(new.y as usize + new.h as usize) * dst]
+                .fill(0xffffff);
+            pixels.truncate(len);
+            pixels.shrink_to_fit();
+            self.frame = Some(Canvas::from_pixels(pixels, width, height)?);
+            self.reflowing = true;
+        }
+        self.width = width;
+        self.height = height;
+        self.queue_resize()?;
+        Ok(())
+    }
+
+    // Within a navigation, dimensions alone cannot distinguish A → B → A.
+    fn queue_resize(&mut self) -> Result<(), String> {
+        self.resize_seq += 1;
+        self.send(Command::Resize(self.size(), self.resize_seq))
+    }
+
+    // The shell only needs the composed window. Keep its storage across
+    // paints and drop the incoming page as soon as its opaque rows land.
+    fn install_page(&mut self, page: Canvas) {
+        self.reflowing = false;
+        let area = chrome::layout(self.width, self.height).viewport;
+        let frame = self.frame.get_or_insert_with(|| Canvas::new(self.width, self.height));
+        let start = area.y as usize * self.width as usize;
+        let len = area.h as usize * self.width as usize;
+        // The receiver checks the current viewport dimensions before commit.
+        frame.pixels_mut()[start..start + len].copy_from_slice(&page.pixels()[..len]);
+    }
+
+    fn present(&mut self, window: WindowId, page_changed: bool) -> Result<(), Box<dyn std::error::Error>> {
         // Draw both strips together. Keep the page in native XRGB throughout.
         let layout = chrome::layout(self.width, self.height);
         let bars = chrome::layout(self.width, layout.top.h + layout.status.h);
@@ -373,12 +450,17 @@ impl Shell {
         );
         let mut strip = MemSurface::new(self.width, bars.top.h + bars.status.h, Color::WHITE);
         chrome::draw(&mut strip, &bars, &state);
-        let mut frame = Canvas::new(self.width, self.height);
-        frame.fill(0xffffff);
-        if let Some(page) = &self.frame {
-            let content = page.frame();
-            frame.blit(&content, content.bounds(), 0, layout.viewport.y);
-        }
+        // Present white paper only when there is no committed document.
+        let blank_view = self.frame.is_none();
+        let mut blank;
+        let frame = match &mut self.frame {
+            Some(canvas) => canvas,
+            None => {
+                blank = Canvas::new(self.width, self.height);
+                blank.fill(0xffffff);
+                &mut blank
+            }
+        };
         let bars_frame =
             protolith::Frame::rgba8(strip.bytes(), self.width, bars.top.h + bars.status.h)?;
         for (src, dest) in [(bars.top, layout.top), (bars.status, layout.status)] {
@@ -389,7 +471,16 @@ impl Shell {
                 dest.y,
             );
         }
-        self.conn.present(window, &frame.frame())?;
+        if page_changed || blank_view {
+            self.conn.present(window, &frame.frame())?;
+        } else {
+            for bar in [layout.top, layout.status] {
+                if bar.h != 0 {
+                    let area = protolith::Rect::new(bar.x, bar.y, bar.w, bar.h);
+                    self.conn.present_rect(window, &frame.frame(), area)?;
+                }
+            }
+        }
         Ok(())
     }
 }
@@ -433,6 +524,8 @@ pub(super) fn run(
         status: String::new(),
         loading: true,
         frame: None,
+        reflowing: false,
+        resize_seq: 0,
         displayed: 0,
         latest,
         tx,
@@ -441,11 +534,12 @@ pub(super) fn run(
         Request::get(shell.history.current().clone()),
         Visit::Initial,
     )?;
-    shell.present(window)?;
+    shell.present(window, true)?;
     loop {
         let mut event = shell.conn.wait_event()?;
         let layout = chrome::layout(shell.width, shell.height);
         let mut frame = false;
+        let resized = matches!(event, Event::Resized { .. });
         let click = matches!(
             event,
             Event::Button {
@@ -465,8 +559,10 @@ pub(super) fn run(
                 }
                 match update {
                     Update::Quit => break,
-                    Update::Frame(canvas, offset, more, url) => {
-                        if (canvas.width(), canvas.height()) != shell.size() {
+                    Update::Frame(canvas, offset, more, url, seq) => {
+                        if seq != shell.resize_seq
+                            || (canvas.width(), canvas.height()) != shell.size()
+                        {
                             continue;
                         }
                         if shell.pending.is_some() {
@@ -475,15 +571,26 @@ pub(super) fn run(
                         shell.commit(url);
                         frame = true;
                         shell.offset = offset;
-                        shell.frame = Some(canvas);
+                        shell.install_page(canvas);
                         shell.loading = more;
                         shell.status = if more { "Loading images..." } else { "Done" }.into();
                     }
                     Update::Navigate(req) => shell.navigate(req)?,
-                    Update::Status(message, live) => {
+                    Update::Status(message, live, failure_seq) => {
+                        if failure_seq.is_some_and(|seq| seq != shell.resize_seq) {
+                            continue;
+                        }
                         if !live {
                             shell.frame = None;
                             shell.displayed = 0;
+                            shell.reflowing = false;
+                        } else if shell.pending.is_some()
+                            && shell.reflowing
+                            && shell.resize_seq == 0
+                        {
+                            // Open superseded the retained page's resize. Replay it
+                            // once unless a newer resize already follows this Open.
+                            shell.queue_resize()?;
                         }
                         shell.pending = None;
                         shell.loading = false;
@@ -495,9 +602,7 @@ pub(super) fn run(
                 let Some((width, height)) = resize(&event) else {
                     continue;
                 };
-                shell.width = width;
-                shell.height = height;
-                shell.send(Command::Resize(shell.size()))?;
+                shell.resize(width, height)?;
             }
             Event::Key {
                 key,
@@ -546,7 +651,7 @@ pub(super) fn run(
             }
             _ => continue,
         }
-        shell.present(window)?;
+        shell.present(window, frame || resized)?;
         if shell.stats && frame {
             let elapsed = shell.started.elapsed().as_micros();
             let preview = *shell.first_us.get_or_insert(elapsed);

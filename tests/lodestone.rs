@@ -457,3 +457,104 @@ fn screenshot_bands_paint_a_fixed_tile_only_once() {
     fs::remove_file(source).unwrap();
     fs::remove_dir(dir).unwrap();
 }
+
+/// R11-AC-4: hold the document worker in an image fetch across a resize.
+/// Run explicitly on the X11 gate, which has the display tools.
+#[test]
+#[ignore = "requires xvfb-run, xdotool and xwd"]
+fn x11_resize_keeps_page_until_reflow() {
+    let status = Command::new("xvfb-run")
+        .args(["-a", "-s", "-screen 0 1600x1200x24", "python3", "-I", "-c"])
+        .arg(r#"
+import socket, struct, subprocess as sp, sys, time
+
+def request(path):
+    peer, _ = server.accept()
+    peer.settimeout(5)
+    headers = b''
+    while b'\r\n\r\n' not in headers:
+        chunk = peer.recv(4096)
+        assert chunk
+        headers += chunk
+    assert headers.split()[1] == path, headers
+    return peer
+
+def wait_frame(ready):
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        data = sp.check_output(['xwd', '-silent', '-id', window], timeout=5)
+        w, h = struct.unpack_from('>II', data, 16)
+        # Xvfb depth 24, packed into little-endian 32-bit pixels after the colormap.
+        def pixel(x, y):
+            return struct.unpack_from('<I', data, 4*(y*w+x-w*h))[0] & 0xffffff
+        if ready(w, h, pixel):
+            return w, h, pixel
+        time.sleep(.02)
+    raise AssertionError(f'timed out waiting for paint at {w}x{h}')
+
+with socket.create_server(('127.0.0.1', 0)) as server:
+    server.settimeout(10)
+    url = f'http://127.0.0.1:{server.getsockname()[1]}/'
+    browser = sp.Popen([sys.argv[1], '--x11', url])
+    try:
+        with request(b'/') as page:
+            page.sendall(b'HTTP/1.0 200 OK\r\nContent-Type: text/html\r\n\r\n'
+                         b'<!doctype html><style>body{margin:0}main{height:200px;background:#123456}</style>'
+                         b'<main></main><img src="/slow.png">')
+        with request(b'/slow.png') as image:
+            window = sp.check_output(['xdotool', 'search', '--onlyvisible', '--name', '^stele$'],
+                                     timeout=5, text=True).strip()
+            ink = 0x123456
+            w, h, before = wait_frame(lambda w,h,p: p(100,100) == ink)
+            bar = before(w-10,h-5)
+            sp.check_call(['xdotool', 'windowsize', window, str(w+100), str(h+100)], timeout=5)
+            # Geometry alone can change before the shell redraws its bottom strip.
+            _, _, pending = wait_frame(lambda x,y,p: (x,y) == (w+100,h+100) and p(x-10,y-5) == bar)
+            assert pending(100,100) == ink, f'page cleared during resize: {pending(100,100):06x}'
+            assert pending(w+50,100) == pending(w-10,h-5) == 0xffffff
+            image.sendall(b'HTTP/1.0 404 Not Found\r\n\r\n')
+        wait_frame(lambda x,y,p: p(w+50,100) == ink)
+    finally:
+        browser.kill()
+        browser.wait()
+"#)
+        .arg(env!("CARGO_BIN_EXE_stele"))
+        .status()
+        .unwrap();
+    assert!(status.success(), "R11-AC-4 X11 resize failed: {status}");
+}
+
+/// R11-AC-3: a tall viewport must include the blank paper below a short page.
+#[test]
+fn short_page_fills_5000px_viewport_with_opaque_white_below_content() {
+    let dir = std::env::temp_dir().join(format!("stele-r11-tall-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("short.html");
+    let output = dir.join("page.png");
+    fs::write(&source, "<!doctype html><style>body{margin:0}main{height:96px;background:#123456}</style><main></main>").unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_stele"))
+        .args(["--headless", "--dump-png", "--viewport-height", "5000"])
+        .arg(&source)
+        .arg(&output)
+        .output()
+        .unwrap();
+    fs::remove_file(source).unwrap();
+    let png = fs::read(&output);
+    if png.is_ok() {
+        fs::remove_file(output).unwrap();
+    }
+    fs::remove_dir(dir).unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+
+    let png = png.unwrap();
+    let mut reader = png::Decoder::new(&png[..]).read_info().unwrap();
+    let mut bytes = vec![0; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut bytes).unwrap();
+    assert_eq!((info.width, info.height), (800, 5000));
+    assert_eq!(info.color_type, png::ColorType::Rgba);
+    assert_eq!(&bytes[..4], &[0x12, 0x34, 0x56, 255]);
+    let last_row = &bytes[info.buffer_size() - info.line_size..info.buffer_size()];
+    for (x, pixel) in last_row.chunks_exact(4).enumerate() {
+        assert_eq!(pixel, &[255, 255, 255, 255], "final row at x={x}");
+    }
+}

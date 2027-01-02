@@ -1,6 +1,6 @@
 //! Project Lodestone's laid-out lines to the terminal. Only frame membership
 //! and form serialization need host DOM identities.
-use lodestone::{PageFonts, Viewport};
+use lodestone::PageFonts;
 use stele::backend::tty::TextGrid;
 use stele::browser::{ControlNode, Focusable, Interactive, Page};
 use stele::dom::{self, Dom, Node, NodeId};
@@ -162,11 +162,7 @@ fn project(
         use stele::text::{Metrics, TerminusFont};
         TerminusFont::new().line_height(px) as u32
     });
-    let mut view = session.open_response(response, width, height, fonts)?;
-    // The window reserves a scrollbar. A terminal gets its full column count.
-    view.document_mut()
-        .resize(Viewport::new(width, height))
-        .map_err(|e| e.to_string())?;
+    let view = session.fixed_response(response, width, height, fonts)?;
     let (runs, rules) = lodestone::projection::terminal_runs(&view)?;
     let boxes = host::control_boxes(&view);
     drop(view);

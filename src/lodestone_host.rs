@@ -134,7 +134,7 @@ impl Session {
                 return Err("frameset documents are not supported by --render-fb".into());
             }
         }
-        self.open_response(response, width, height, page_fonts())
+        self.fixed_response(response, width, height, page_fonts())
     }
 
     pub fn open_request(
@@ -189,6 +189,28 @@ impl Session {
         height: u32,
         fonts: lodestone::PageFonts,
     ) -> Result<View<'static>, String> {
+        let document = self.document(response, width, height, fonts)?;
+        View::new(document).map_err(|e| e.to_string())
+    }
+
+    /// Use a fixed output grid, without interactive scrollbar negotiation.
+    pub fn fixed_response(
+        &self,
+        response: Response,
+        width: u32,
+        height: u32,
+        fonts: lodestone::PageFonts,
+    ) -> Result<View<'static>, String> {
+        self.document(response, width, height, fonts).map(View::fixed)
+    }
+
+    fn document(
+        &self,
+        response: Response,
+        width: u32,
+        height: u32,
+        fonts: lodestone::PageFonts,
+    ) -> Result<Document<'static>, String> {
         Self::check_document(&response)?;
         let base = response.final_url;
         let local = if base.scheme() == "file" {
@@ -206,15 +228,14 @@ impl Session {
             cache: Vec::new(),
             remaining: 512 * 1024,
         };
-        let document = Document::open_with_fonts(
+        Document::open_with_fonts(
             response.body,
             base.as_str(),
             Viewport::new(width, height),
             loader,
             fonts,
         )
-        .map_err(|e| e.to_string())?;
-        View::new(document).map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())
     }
 }
 
