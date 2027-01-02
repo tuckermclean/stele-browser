@@ -787,3 +787,27 @@ fn f06_ac2_get_form_stays_isolated_across_http_to_https_redirects() {
         assert_ne!(connection(2), connection(3));
     });
 }
+
+#[test]
+fn f06_ac2_dom_get_submission_never_replays_on_empty_reply() {
+    isolated(|| {
+        let dom = stele::dom::parser::parse(
+            r#"<form method="get" action="/find"><input name="q" value="word"></form>"#,
+        );
+        let form = (0..dom.len())
+            .find(|&id| dom.node(id).element().is_some_and(|el| el.name.as_str() == "form"))
+            .unwrap();
+        let warm = get("/warm");
+        let submit = stele::form::serialize_submit(&dom, form, &warm.url, None);
+        reply(1, OK);
+        end(2, "");
+        reply(3, OK); // A replay would succeed.
+
+        let mut client = Http1Client::new();
+        ok(&mut client, warm);
+        let result = client.fetch(&submit);
+        check(2, 2, &[FIRST; 2]);
+        assert!(sent(2).starts_with("get /find?q=word http/1.1\r\n"));
+        assert!(result.is_err());
+    });
+}
