@@ -684,3 +684,31 @@ fn comparison_srcset_width_respects_decode_budget() {
     assert_eq!(pixel(100, 150), blue, "960×540 fits, keep the next width above 800w");
     assert_eq!(pixel(100, 50), green, "1536×864 exceeds 1,048,576 pixels, prefer 768w");
 }
+
+/// R11-AC-3: the area's implicit p-end at line 3 precedes the explicit one at line 4.
+#[test]
+fn comparison_grid_named_area_end_collision() {
+    let pixel = headless_pixels("grid-area", r#"<!doctype html><style>
+        body{margin:0}
+        main{display:grid;width:120px;background:#ffffff;
+             grid-template-columns:40px 40px 40px [p-end];
+             grid-template-rows:40px;grid-template-areas:"p p ."}
+        div{grid-column:p / p;grid-row:1;background:#cc3300}
+        </style><main><div></div></main>"#);
+    let ink = [0xcc, 0x33, 0, 255];
+    assert_eq!([20, 60, 100].map(|x| pixel(x, 20)), [ink, ink, [255; 4]], "area spans two tracks");
+}
+
+/// R11-AC-3: percentage ellipses use the offset border box, including padding.
+#[test]
+fn comparison_ellipse_offset_padded_box() {
+    let pixel = headless_pixels("ellipse-offset", r#"<!doctype html><style>
+        body{margin:0;background:#228844}
+        main{margin-left:100px;width:100px;height:60px;padding:20px;background:#123456;
+             clip-path:ellipse(50% 50% at 50% 50%)}
+        </style><main></main>"#);
+    let ink = [0x12, 0x34, 0x56, 255];
+    assert_eq!(pixel(105, 5), [0x22, 0x88, 0x44, 255], "clipped corner");
+    assert_eq!(pixel(230, 50), ink, "right padding");
+    assert_eq!(pixel(170, 90), ink, "bottom padding");
+}
