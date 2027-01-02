@@ -701,3 +701,46 @@ fn f06_ac2_tab_in_reason_phrase_allows_reuse() {
         check(2, 1, &[FIRST]);
     });
 }
+
+#[test]
+fn f06_ac2_get_form_retires_idle_connection_and_never_replays() {
+    use lodestone::Submission;
+    use stele::lodestone_host::submit;
+
+    isolated(|| {
+        let mut client = Http1Client::new();
+        for (n, encoded, target) in [(1, "q=word+pair", "/find?q=word+pair"), (3, "", "/find")] {
+            reply(n, OK);
+            end(n + 1, "");
+            reply(n + 2, OK); // A replay would succeed. Check counts before warming again.
+            let warm = get("/warm");
+            let form = submit(
+                warm.url.as_str(),
+                Submission {
+                    post: false,
+                    action: "/find?old=1".into(),
+                    encoded: encoded.as_bytes().to_vec(),
+                },
+            )
+            .unwrap();
+            ok(&mut client, warm);
+            assert!(!sent(n).contains("connection: close"));
+            let result = client.fetch(&form);
+            check(n + 1, n + 1, &vec![FIRST; n + 1]);
+            assert!(result.is_err(), "zero-byte reply for {target} must fail");
+            let request = sent(n + 1);
+            assert!(request.starts_with(&format!("get {target} http/1.1\r\n")));
+            assert!(request.contains(&format!("\r\nhost: {IP}:{}\r\n", env::var("FIRST").unwrap())));
+            assert!(request.contains("\r\nconnection: close\r\n"));
+            assert_ne!(connection(n), connection(n + 1));
+
+            // Observe retirement while the client is still alive.
+            let closed = PathBuf::from(format!("closed{}", connection(n)));
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while !closed.exists() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(closed.exists(), "GET form left the warm connection idle");
+        }
+    });
+}
