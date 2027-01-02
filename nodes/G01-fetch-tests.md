@@ -4,7 +4,7 @@
 |---|---|---|---|
 | done | F01, F02, F03, F04, H02, D01, D02, G04 | F06, H06, H08 | M |
 
-**Owns:** `tests/fetch_*.rs`, `tests/form_submit.rs`, `tests/support/`
+**Owns:** `tests/fetch_file.rs`, `tests/fetch_http1.rs`, `tests/fetch_https.rs`, `tests/fetch_url.rs`, `tests/form_submit.rs`, `tests/support/`
 
 ## Purpose
 
