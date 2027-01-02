@@ -428,7 +428,7 @@ nodes:
     summary: "One Lodestone engine serves X11, headless, fbdev and terminal modes. The gzipped i486 distribution fits a floppy."
   - id: F06
     name: https-reuse
-    deps: [F04, G01]
+    deps: [F04, G01, R11]
     track: fetch
     owns: ["tests/fetch_https_reuse.rs"]
     summary: "Reuse one verified s_client for sequential same-origin HTTPS GETs with unambiguous response boundaries."

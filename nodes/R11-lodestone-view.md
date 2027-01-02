@@ -2,7 +2,7 @@
 
 | Track | Deps | Unlocks | Size |
 |---|---|---|---|
-| render | B01, B02, B03, H01, H03, H04, H05, L05, R02, R07, R08 | none | M |
+| render | B01, B02, B03, H01, H03, H04, H05, L05, R02, R07, R08 | F06 | M |
 
 **Owns:** `src/lodestone_host.rs`, `src/lodestone_window.rs`, `src/lodestone_png.rs`, `src/lodestone_tty.rs`, `engine/`, `tests/lodestone.rs`, `tools/486-lab/`
 **Resolves:** #161
