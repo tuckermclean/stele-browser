@@ -688,3 +688,16 @@ fn f06_ac2_queued_idle_plaintext_requires_fresh_connection() {
         check(2, 2, &[FIRST; 2]);
     });
 }
+
+#[test]
+fn f06_ac2_tab_in_reason_phrase_allows_reuse() {
+    isolated(|| {
+        reply(1, "HTTP/1.1 200 All\tGood\r\nContent-Length: 2\r\n\r\nok");
+        reply(2, OK);
+        let mut client = Http1Client::new();
+        ok(&mut client, get("/page"));
+        ok(&mut client, get("/after"));
+        assert_eq!(connection(1), connection(2));
+        check(2, 1, &[FIRST]);
+    });
+}
