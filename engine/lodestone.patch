@@ -1202,3 +1202,91 @@
          gfx_arc(cr, 0, 0, 1.0, 0, 2 * G_PI);
          gfx_restore(cr);
          gfx_clip(cr);
+--- a/core/layout-generated.c
++++ b/core/layout-generated.c
+@@ -4332,8 +4332,23 @@
+ }
+
++extern guint64 stele_max_decode_pixels(void);
++static double image_dimension_attr(const ns_node *n, const char *name);
++
++/* Layout accepts numeric prefixes, but percentages and units cannot establish an aspect. */
++static double
++srcset_dimension(const ns_node *img, const char *name)
++{
++    const char *s = ns_element_get_attr(img, name);
++    if (!s) return 0;
++    while (ns_is_ascii_ws(*s)) s++;
++    gsize len = strlen(s);
++    while (len && ns_is_ascii_ws(s[len - 1])) len--;
++    return srcset_valid_integer(s, len) ? image_dimension_attr(img, name) : 0;
++}
++
+ /* Picks the srcset candidate with the smallest density >= 1, else the largest; caller frees. */
+ static char *
+ srcset_select(const char *srcset, const char *sizes, const char *src,
+-              double *density)
++              const ns_node *img, double *density)
+ {
+     const double dpr = 1.0;
+@@ -4373,4 +4388,21 @@
+     }
+     if (!best) best = largest;
++    if (best && best->width > 0 && img && ns_node_is_tag(img, NS_TAG_IMG)) {
++        double w = srcset_dimension(img, "width");
++        double h = srcset_dimension(img, "height");
++        /* A candidate of width x needs x² * h / w pixels. Step down only
++         * when the usual choice exceeds the cap and a fitting width exists. */
++        double limit = h > 0 ? stele_max_decode_pixels() * w / h : 0;
++        if (limit > 0 && isfinite(limit) && best->width * best->width > limit) {
++            const srcset_candidate *fit = NULL;
++            for (guint i = 0; i < cands->len; i++) {
++                const srcset_candidate *c = &g_array_index(cands, srcset_candidate, i);
++                if (c->width > 0 && c->width * c->width <= limit &&
++                    (!fit || c->width > fit->width))
++                    fit = c;
++            }
++            if (fit) best = fit;
++        }
++    }
+     char *url = best ? g_strdup(best->url) : NULL;
+     if (best && density) *density = best->density;
+@@ -4418,5 +4450,5 @@
+         for (int i = 0; i < 2; i++) {
+             double d = 1.0;
+-            char *u = srcset_select(sets[i], sizes, NULL, &d);
++            char *u = srcset_select(sets[i], sizes, NULL, NULL, &d);
+             if (u && !g_str_has_prefix(u, "data:")) {
+                 g_free(data_fallback);
+@@ -4463,5 +4495,5 @@
+
+     *density = 1.0;
+-    char *u = srcset_select(dsset, sizes, NULL, density);
++    char *u = srcset_select(dsset, sizes, NULL, n, density);
+     if (u && (srcset_has_width_descriptor(dsset) || !dsrc || !*dsrc))
+         return u;
+@@ -4471,5 +4503,5 @@
+
+     gboolean placeholder = src && g_str_has_prefix(src, "data:");
+-    u = srcset_select(srcset, sizes, placeholder ? NULL : src, density);
++    u = srcset_select(srcset, sizes, placeholder ? NULL : src, n, density);
+     if (u) return u;
+     *density = 1.0;
+--- a/src/img/mod.rs
++++ b/src/img/mod.rs
+@@ -57,8 +57,13 @@
+ /// pixel count would risk an oversized allocation on a 486-class machine,
+ /// rather than letting a hostile/malformed `width`/`height` pair try to
+-/// allocate gigabytes. 64M pixels is comfortably above any real document-web
+-/// image while still catching decompression-bomb-style dimensions.
++/// allocate gigabytes. At the current limit an RGBA8 frame takes at most 4 MiB.
+ pub(crate) const MAX_DECODE_PIXELS: u64 = 1_048_576;
+
++/// Let layout estimate srcset costs before fetching. Decoders check actual dimensions.
++#[no_mangle]
++extern "C" fn stele_max_decode_pixels() -> u64 {
++    MAX_DECODE_PIXELS
++}
++
+ /// Checked `width * height` against [`MAX_DECODE_PIXELS`], also rejecting the
+ /// degenerate zero-sized case. Shared by the PNG/JPEG/GIF decoders.
