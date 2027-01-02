@@ -698,3 +698,25 @@ fn form_palette_unstyled_nested_button_keeps_native_face() {
         },
     );
 }
+
+/// R11-AC-3: hidden controls leave the strip blank, but a descendant can opt back in.
+#[test]
+fn form_palette_hidden_controls_respect_visibility_override() {
+    form_palette_view(
+        r#"<!doctype html><style>
+        body{margin:0;background:#141922}header{height:60px}
+        body.starting :is(header label,#views,footer){visibility:hidden}
+        button,select{background:#1d2430;color:#fff1d6}
+        footer button{visibility:visible}
+        </style><body class="starting"><header>
+        <span id="views"><button>Scene</button></span>
+        <label><select><option>View</option></select></label>
+        </header><footer><button>Show</button></footer>"#,
+        |mut view| {
+            let canvas = view.draw().unwrap();
+            let (strip, footer) = canvas.pixels().split_at(240 * 60);
+            assert!(strip.iter().all(|&p| p == 0x141922), "hidden controls painted");
+            assert!(footer.contains(&0xfff1d6), "visible button caption missing");
+        },
+    );
+}
